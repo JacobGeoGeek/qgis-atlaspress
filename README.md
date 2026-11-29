@@ -2,6 +2,18 @@
 
 QGIS plugin for AtlasPress layout export and publishing workflows.
 
+## Start Here
+
+- [Development guide](docs/development.md): QGIS Python setup, safe tests, generated UI, and packaging.
+- [Agent guide](AGENTS.md): code structure, conventions, safety rules, and optional skill workflow.
+- [Project context](CONTEXT.md): product terms and what the plugin and backend each own.
+
+Automated tests use fake requests, not real payment or fulfillment services:
+
+```sh
+make test QGIS_PYTHON=/path/to/qgis-enabled-python
+```
+
 ## UI Design
 
 Open Qt Designer with:
@@ -18,10 +30,10 @@ make designer DESIGNER=/path/to/designer
 
 ## Resources
 
-This plugin uses a Qt resource file at [resources.qrc](/resources.qrc). When icons are added or renamed, regenerate [`resources.py`](/resources.py) with:
+This plugin uses a Qt resource file at [resources.qrc](resources.qrc). When icons are edited, added, or renamed, regenerate [resources.py](resources.py) with:
 
 ```bash
-make resources
+make -B resources
 ```
 
 The `Makefile` expects `rcc` to be available on your shell `PATH`. If your binary lives elsewhere, override it for a single run:
@@ -38,7 +50,10 @@ Build the plugin zip with:
 make package
 ```
 
-This target regenerates `resources.py` before creating the plugin archive in `dist/`.
+This target regenerates `resources.py` when its resource manifest is newer and builds
+UI Python files when their `.ui` sources are newer, then creates the archive in `dist/`.
+Use `make -B resources` after icon-only changes. The current archive includes `config.json`; never
+share a ZIP containing a real access token. See the development guide before packaging.
 
 ## Product Previews
 
