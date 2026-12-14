@@ -24,6 +24,10 @@ This repository owns the desktop client. The backend is `JacobGeoGeek/atlaspress
   preserve the configuration rather than silently changing style across the repository.
 - Use snake_case for Python functions/variables and PascalCase for classes. Preserve required QGIS hooks
   such as `initGui` and existing external JSON field names.
+- In new or changed handwritten Python code, annotate parameters and return values of public functions
+  and methods, including `-> None` where appropriate. Give callbacks explicit parameter and return types.
+  Annotate attributes and local variables when their intended type is unclear, such as state initialized
+  to `None` or empty collections whose element type matters. Let straightforward assignments use inference.
 - Keep UI behavior in controllers/dialogs, business behavior in services, and HTTP calls in repositories.
 - Inject services or clients where tests need to replace external behavior; reuse existing model parsers.
 - Keep widgets and main-thread QGIS objects off background task `run()` paths. Return data through task
@@ -49,10 +53,10 @@ Ordinary `.venv` Python may not include QGIS; installing the lint tools does not
 - Use fake requests for automated tests. Manual checkout/export tests can reach real backend/provider
   services; agree the target environment first and use only Stripe test payments.
 - The plugin never needs Stripe, Printful, Resend, webhook, worker, or Supabase service-role secrets.
-  Use a dedicated test-user access token only for agreed manual tests.
+  Use a dedicated invited test account for agreed manual tests.
 - Keep `config.json`, `.env`, signed URLs, access tokens, and customer data out of commits and shared logs.
-- The current package includes `config.json`, which may contain a user token. Creating a ZIP does not make
-  it safe to share. Review its contents and never distribute credentials.
+- Package only the public project URL and publishable key for the target backend.
+  Inspect release archives and never distribute session tokens or local configuration.
 - Preserve ownership/authentication behavior, cancellation, safe tracking links, and user-data clearing.
 - Coordinate changed backend response shapes with the backend repository; do not silently filter or
   reinterpret server errors to hide an incompatible interface.

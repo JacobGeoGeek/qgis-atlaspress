@@ -12,46 +12,19 @@ PYUIC ?= pyuic6
 DESIGNER ?= /opt/homebrew/bin/designer
 PLUGIN_NAME := AtlasPress
 DIST_DIR := dist
-PACKAGE_DIR := $(DIST_DIR)/$(PLUGIN_NAME)
 ZIP_PATH := $(DIST_DIR)/$(PLUGIN_NAME).zip
 RSYNC := rsync
+BACKEND_CONFIG ?=
+PACKAGE_PYTHON ?= python3
 RESOURCES_QRC := resources.qrc
 RESOURCES_PY := resources.py
 UI_FILES := $(shell find ui -name "*.ui")
 UI_PY_FILES := $(UI_FILES:.ui=_ui.py)
 
-PACKAGE_EXCLUDES := \
-	--exclude "docs" \
-	--exclude "AGENTS.md" \
-	--exclude "CLAUDE.md" \
-	--exclude "CONTEXT.md" \
-	--exclude ".DS_Store" \
-	--exclude "__MACOSX" \
-	--exclude "__pycache__" \
-	--exclude "*.pyc" \
-	--exclude "*.pyo" \
-	--exclude ".git" \
-	--exclude ".github" \
-	--exclude ".gitignore" \
-	--exclude ".venv" \
-	--exclude ".venv-*" \
-	--exclude ".vscode" \
-	--exclude ".pytest_cache" \
-	--exclude ".mypy_cache" \
-	--exclude ".ruff_cache" \
-	--exclude ".idea" \
-	--exclude "dist" \
-	--exclude "build" \
-	--exclude "tests" \
-	--exclude "Makefile" \
-	--exclude "requirements-dev.txt" \
-	--exclude "pyproject.toml" \
-	--exclude ".flake8" \
-	--exclude ".env" \
-	--exclude ".python-version" \
-	--exclude "config.example.json" \
+PACKAGE_FILES := __init__.py atlas_press.py metadata.txt resources.py
+PACKAGE_DIRS := controllers core ui
 
-.PHONY: help install-dev format format-check lint scan test check designer resources ui clean-dist package package-config-check
+.PHONY: help install-dev format format-check lint scan test check designer resources ui clean-dist package
 
 help:
 	@echo "Available targets:"
@@ -65,8 +38,7 @@ help:
 	@echo "  make designer     Open Qt Designer"
 	@echo "  make resources    Compile Qt resources into resources.py"
 	@echo "  make ui           Compile Qt Designer .ui files into Python"
-	@echo "  make package-config-check  Validate packaged plugin configuration"
-	@echo "  make package      Build a QGIS plugin zip in dist/"
+	@echo "  make package      Build a plugin zip (optional BACKEND_CONFIG=public-config.json)"
 	@echo "  make clean-dist   Remove built package artifacts"
 
 install-dev:
@@ -114,22 +86,35 @@ ui: $(UI_PY_FILES)
 clean-dist:
 	rm -rf $(DIST_DIR)
 
-package-config-check:
-	@test -f config.json || (echo "config.json is required for packaging" && exit 1)
-	@grep -Eq '"baseUrl"' config.json && grep -Eq '"accessToken"' config.json || \
-		(echo "config.json requires baseUrl and accessToken" && exit 1)
-	@if grep -Eq '"(serviceRoleKey|secretKey)"' config.json; then \
-		echo "config.json must not contain server-side secrets"; \
-		exit 1; \
-	fi
-
-package: package-config-check clean-dist resources ui
-	mkdir -p $(PACKAGE_DIR)
-	$(RSYNC) -a ./ $(PACKAGE_DIR)/ $(PACKAGE_EXCLUDES)
-	cd $(DIST_DIR) && zip -r $(PLUGIN_NAME).zip $(PLUGIN_NAME) \
-		-x "*.DS_Store" \
-		-x "*__MACOSX*" \
-		-x "*__pycache__*" \
-		-x "*.pyc" \
-		-x "*.pyo"
+# Preserve literal paths and pass them to the recipe through the environment.
+unexport BACKEND_CONFIG PACKAGE_PYTHON
+package: export ATLASPRESS_BACKEND_CONFIG := $(value BACKEND_CONFIG)
+package: export ATLASPRESS_PACKAGE_PYTHON := $(value PACKAGE_PYTHON)
+package: resources ui
+	@set -eu; \
+		stage=$$(mktemp -d); \
+		trap 'rm -rf "$$stage"' EXIT; \
+		plugin_dir="$$stage/$(PLUGIN_NAME)"; \
+		mkdir "$$plugin_dir"; \
+		cp -P $(PACKAGE_FILES) "$$plugin_dir/"; \
+		$(RSYNC) -a --include '*/' --include '*.py' --exclude '*' \
+			--prune-empty-dirs $(PACKAGE_DIRS) "$$plugin_dir/"; \
+		for directory in $(PACKAGE_DIRS); do \
+			if [ ! -d "$$plugin_dir/$$directory" ]; then \
+				echo "Missing runtime directory in package: $$directory" >&2; \
+				exit 1; \
+			fi; \
+		done; \
+		links=$$(find "$$plugin_dir" -type l -print); \
+		if [ -n "$$links" ]; then \
+			echo "Symbolic links are not allowed in the plugin package." >&2; \
+			exit 1; \
+		fi; \
+		if [ -n "$$ATLASPRESS_BACKEND_CONFIG" ]; then \
+			"$$ATLASPRESS_PACKAGE_PYTHON" core/config/config.py "$$ATLASPRESS_BACKEND_CONFIG" \
+				"$$plugin_dir/backend.json"; \
+		fi; \
+		(cd "$$stage" && zip -qr "$(PLUGIN_NAME).zip" "$(PLUGIN_NAME)"); \
+		mkdir -p "$(DIST_DIR)"; \
+		mv "$$stage/$(PLUGIN_NAME).zip" "$(ZIP_PATH)"
 	@echo "Created $(ZIP_PATH)"

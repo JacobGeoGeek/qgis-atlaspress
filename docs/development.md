@@ -34,22 +34,26 @@ It does not install QGIS. The `VENV` Makefile variable can select another tools 
 
 ## Configuration
 
-Copy `config.example.json` to `config.json` and set the backend `baseUrl` and
-`accessToken` under `supabase`. Supply a genuine access token for a dedicated
-test user. Requests use this token as Bearer authorization.
+For a local install, copy `config.example.json` to `config.json` in the installed
+plugin folder. Set `supabase.baseUrl` and `supabase.publishableKey` to your test
+project's URL and public publishable key. Reload the plugin after changing them.
+If `config.json` is absent, the plugin reads the optional release `backend.json`.
+The configuration accepts HTTPS and allows HTTP for a loopback development server.
+For internationalized hostnames, use the ASCII (Punycode) form in `baseUrl`.
 
-This is temporary development configuration, not production login, session
-storage, or token refresh. Never use a service-role key or commit real credentials.
+Provision a dedicated invited account in the test backend. In QGIS, choose
+**Web > Atlas Press > Sign In**, enter its email address, and request a code.
+For local Supabase, read the code in its local email viewer at
+`http://127.0.0.1:54324`. The plugin uses the encrypted QGIS Authentication Database
+to save the refresh token. QGIS can prompt for its master password when Sign In
+needs to unlock the database. My Orders and Export to AtlasPress are available
+after the plugin establishes the session.
 
-`config.json` is ignored by Git, but the current `make package` target includes
-it in the plugin ZIP. Do not share or publish an archive containing a real user
-token. Git ignoring a file does not exclude it from packaging.
-
-Configuration is loaded when the plugin starts. After changing the backend URL
-or token, reload the plugin. The installed plugin reads its own `config.json`,
-not the repository copy. Update that installed copy or rebuild and reinstall
-the plugin before reloading. Missing or expired credentials display instructions
-to update the installed configuration and reload the plugin.
+A normal close or plugin reload keeps the saved session. Sign Out ends the current
+session and clears account data. Old development access tokens in `config.json`
+have no effect. Only use the public project key in plugin configuration.
+If your saved session predates profile-specific storage, sign in again once.
+Older entries lack a profile identifier and are left in the Authentication Database.
 
 ## Preview Backend
 
@@ -125,23 +129,43 @@ The UI generation step converts direct PyQt6 imports to `qgis.PyQt` imports. Res
 generation also converts PySide6/PyQt6 imports to `qgis.PyQt`, since the available Qt
 resource compiler can otherwise produce bindings that differ from QGIS's own bindings.
 
-`make package` validates the presence of configuration, rebuilds `dist/`, generates UI
-and resource outputs as needed, and creates `dist/AtlasPress.zip`. It is not a read-only
-verification command and it does not install or reload the plugin. Install a reviewed
-local archive through QGIS's plugin manager, or use your established development profile.
-Reload the plugin after replacing its code/configuration.
+`make package` creates `dist/AtlasPress.zip` from the runtime files. It excludes
+local configuration, tests, and environment files. To produce a ZIP that connects
+to the hosted beta after installation, supply its public backend configuration.
 
-The current package includes `config.json`. Its basic key check does not prove that a
-token is safe to distribute. Never publish an archive containing real credentials.
-Fixing production authentication or changing the distribution policy is separate work.
+```sh
+make package BACKEND_CONFIG=/path/to/beta-public-config.json
+```
+
+Use the structure from `config.example.json`. The build writes only the project URL
+and public publishable key to the ZIP's `backend.json`. A ZIP built without
+`BACKEND_CONFIG` requires a local `config.json` after installation. Install the
+reviewed archive through QGIS's Plugin Manager or use your development profile.
+
+## Authentication Verification
+
+The automated restart test uses offscreen QGIS processes with an isolated,
+encrypted Authentication Database and mocked HTTP. It signs in through the dialog
+in the first process, then restores the session in the second and opens My Orders.
+It checks Checkout creation and status under the same account, refresh rotation, and
+sign-out across another restart. Run the suite above before verifying an agreed test deployment.
+
+1. Sign in with an invited test account and open My Orders after restarting QGIS.
+2. Enter an invalid or expired code and retry with a valid one. Cancel the QGIS
+   database prompt on a locked profile and confirm the plugin stays signed out.
+3. In a test deployment, enter Checkout with the same account. Use Stripe test
+   payment only. Verify the browser can complete an open Checkout while QGIS is
+   signed out, then sign in again and check My Orders.
+4. Sign out and restart. Verify My Orders and Export to AtlasPress stay disabled.
+   Sign in with a second test account and verify the first account's data is gone.
 
 ## My Orders Verification
 
 Use two genuine test-user sessions to check empty history, automatic pagination,
 details, absent or expired previews, and request failures.
 
-Load orders for user A, then reload the plugin with user B's credentials,
-including while requests or preview downloads are pending. Verify that user A's
+Load orders for user A, then sign out and sign in as user B, including while
+requests or preview downloads are pending. Verify that user A's
 rows, details, and images are cleared and that delayed callbacks cannot restore
 them. Changes to configuration are not watched while the plugin is running.
 

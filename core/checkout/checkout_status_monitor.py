@@ -101,17 +101,6 @@ class CheckoutStatusMonitor(QObject):
         )
         status_code = normalized_error.status_code
 
-        if status_code == 401:
-            self.stop()
-            self.fatal_error.emit(
-                HttpResponseError(
-                    status_code=401,
-                    message="Your development access token has expired.",
-                    details=[],
-                )
-            )
-            return
-
         if status_code in {403, 404}:
             self.stop()
             self.fatal_error.emit(

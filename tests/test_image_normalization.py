@@ -200,7 +200,7 @@ class ImageNormalizationTests(unittest.TestCase):
             with self.assertRaisesRegex(normalization.ImageNormalizationError, "convert"):
                 self.normalize()
 
-    def test_upload_http_flow_uses_final_jpeg_metadata_and_bytes(self):
+    def test_upload_http_flow_uses_final_jpeg_metadata_and_bytes(self) -> None:
         content = snapshot_bytes(self.image)
         exported = ExportedLayout(
             content, MetadataAssetRequest("map.jpg", "image/jpeg", len(content), 32, 24, 300)
@@ -234,14 +234,15 @@ class ImageNormalizationTests(unittest.TestCase):
         self.assertEqual(
             client.method_calls,
             [
-                call.post(endpoint="/functions/v1/assets", payload=payload),
+                call.post(endpoint="/functions/v1/assets", payload=payload, feedback=None),
                 call.put(
                     endpoint="https://storage.test/upload?token=x",
                     data=uploaded,
                     use_auth=False,
                     content_type="image/jpeg",
+                    feedback=None,
                 ),
-                call.post(endpoint="/functions/v1/assets/asset-id/complete"),
+                call.post(endpoint="/functions/v1/assets/asset-id/complete", feedback=None),
             ],
         )
         self.assertEqual(exported.content, content)
@@ -255,6 +256,22 @@ class ImageNormalizationTests(unittest.TestCase):
             AssetService(repository).upload_export(exported)
         repository.create_metadata_asset.assert_not_called()
         repository.upload_file.assert_not_called()
+
+    def test_non_string_upload_url_is_rejected_before_put(self) -> None:
+        content = snapshot_bytes(self.image)
+        exported = ExportedLayout(
+            content, MetadataAssetRequest("map.jpg", "image/jpeg", len(content), 32, 24, 300)
+        )
+        client = Mock()
+        client.post.return_value.content_json.return_value = {
+            "assetId": "asset-id",
+            "signedUploadUrl": 42,
+        }
+
+        with self.assertRaisesRegex(ValueError, "Could not prepare the map upload"):
+            AssetService(AssetRepository(client)).upload_export(exported)
+
+        client.put.assert_not_called()
 
     def test_oversized_final_jpeg_is_rejected(self):
         oversized = b"x" * (50 * 1024 * 1024 + 1)

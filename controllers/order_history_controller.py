@@ -1,26 +1,32 @@
 from datetime import datetime, timezone
 
-from qgis.core import QgsApplication
+from qgis.core import QgsApplication, QgsTaskManager
+from qgis.gui import QgisInterface
 from qgis.PyQt.QtCore import QObject, QTimer, QUrl
 from qgis.PyQt.QtGui import QAction, QIcon, QPixmap
 from qgis.PyQt.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from ..core.order.models import OrderSort
-from ..core.order.order_repository import OrderRepository
 from ..core.order.order_service import OrderService
 from ..core.order.tasks import GetOrderDetailTask, ListOrdersTask
 from ..ui.order import OrderHistoryDialog
 
 
 class OrderHistoryController(QObject):
-    def __init__(self, iface, http_client, task_manager=None, order_service=None):
+    def __init__(
+        self,
+        iface: QgisInterface,
+        order_service: OrderService | None = None,
+        task_manager: QgsTaskManager | None = None,
+    ) -> None:
         super().__init__(iface.mainWindow())
         self._iface = iface
         self._menu_name = "Atlas Press"
-        self._has_access_token = bool(http_client.access_token)
-        self._configured_service = order_service or OrderService(OrderRepository(http_client))
-        self._task_manager = task_manager or QgsApplication.taskManager()
-        self._service = None
+        self._configured_service = order_service
+        self._task_manager = (
+            task_manager if task_manager is not None else QgsApplication.taskManager()
+        )
+        self._service: OrderService | None = None
         self._dialog = None
         self._generation = 0
         self._detail_generation = 0
@@ -41,6 +47,16 @@ class OrderHistoryController(QObject):
         self._preview_timeout.timeout.connect(self._preview_timed_out)
         self.action = QAction("My Orders", self)
         self.action.triggered.connect(self.show)
+        self.action.setEnabled(self._configured_service is not None)
+
+    def set_session(self, order_service: OrderService | None) -> None:
+        self._configured_service = order_service
+        self.action.setEnabled(self._configured_service is not None)
+        self._cancel_all()
+        self._service = None
+        if self._dialog is not None:
+            self._dialog.clear_user_data()
+            self._dialog.close()
 
     def _on_query_changed(self):
         self._status_filter = self._dialog.statusFilterComboBox.currentData()
@@ -322,7 +338,7 @@ class OrderHistoryController(QObject):
 
         self._cancel_all()
         self._service = None
-        self._dialog.clear_user_data()
+        self._dialog.show_session_rejected()
 
         return True
 
@@ -391,9 +407,9 @@ class OrderHistoryController(QObject):
         if self._dialog is None:
             return
 
-        self._dialog.clear_user_data(preserve_query_controls=self._has_access_token)
+        self._dialog.clear_user_data(preserve_query_controls=self._configured_service is not None)
 
-        if self._has_access_token and self._dialog.isVisible():
+        if self._configured_service is not None and self._dialog.isVisible():
             self._service = self._configured_service
             self._load_page()
 

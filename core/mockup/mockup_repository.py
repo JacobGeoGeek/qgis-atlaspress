@@ -1,3 +1,5 @@
+from qgis.core import QgsFeedback
+
 from ..config.http_client import HttpClient
 from ..config.model.http_response import HttpResponseError
 from .models import MockupResponse, MockupResponseResult
@@ -11,22 +13,31 @@ class MockupRepository:
         self,
         asset_id: str,
         product_id: str,
+        *,
+        feedback: QgsFeedback | None = None,
     ) -> MockupResponseResult:
         return self._parse_response(
             self._http_client.post(
                 endpoint="/functions/v1/mockups",
                 payload={"assetId": asset_id, "productId": product_id},
+                feedback=feedback,
             )
         )
 
-    def get_mockup_by_id(self, mockup_id: str) -> MockupResponseResult:
+    def get_mockup_by_id(
+        self, mockup_id: str, *, feedback: QgsFeedback | None = None
+    ) -> MockupResponseResult:
         return self._parse_response(
-            self._http_client.get(endpoint=f"/functions/v1/mockups/{mockup_id}")
+            self._http_client.get(endpoint=f"/functions/v1/mockups/{mockup_id}", feedback=feedback)
         )
 
-    def retry_mockup_by_id(self, mockup_id: str) -> MockupResponseResult:
+    def retry_mockup_by_id(
+        self, mockup_id: str, *, feedback: QgsFeedback | None = None
+    ) -> MockupResponseResult:
         return self._parse_response(
-            self._http_client.post(endpoint=f"/functions/v1/mockups/{mockup_id}/retry")
+            self._http_client.post(
+                endpoint=f"/functions/v1/mockups/{mockup_id}/retry", feedback=feedback
+            )
         )
 
     def _parse_response(self, response) -> MockupResponseResult:

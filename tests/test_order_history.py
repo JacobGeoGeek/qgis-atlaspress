@@ -7,7 +7,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock, patch
+from time import monotonic
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 from qgis.PyQt.QtCore import (
@@ -19,11 +20,10 @@ from qgis.PyQt.QtCore import (
     QRect,
     Qt,
     QTimer,
-    QUrl,
     pyqtSignal,
 )
 from qgis.PyQt.QtGui import QColor, QFont, QImage
-from qgis.PyQt.QtNetwork import QNetworkReply, QNetworkRequest
+from qgis.PyQt.QtNetwork import QNetworkReply
 from qgis.PyQt.QtTest import QTest
 from qgis.PyQt.QtWidgets import QApplication, QMainWindow, QMenu, QStyleOptionViewItem
 
@@ -37,8 +37,15 @@ models = importlib.import_module("atlaspress_test.core.order.models")
 repository_module = importlib.import_module("atlaspress_test.core.order.order_repository")
 http_module = importlib.import_module("atlaspress_test.core.config.http_client")
 error_module = importlib.import_module("atlaspress_test.core.config.model.http_response")
+access_module = importlib.import_module("atlaspress_test.core.auth.access")
 
 APP = QApplication.instance() or QApplication([])
+
+
+def signed_in_client(token):
+    access = access_module.SessionAccess(Mock())
+    access.update(token, monotonic() + 600)
+    return http_module.HttpClient("http://localhost", access)
 
 
 def order_json(number=1, **changes):
@@ -141,9 +148,7 @@ class ApiTests(unittest.TestCase):
                 "cursor": [cursor],
             },
         )
-        encoded_url = bytes(
-            http_module.HttpClient("http://localhost", "user")._build_url(endpoint).toEncoded()
-        ).decode()
+        encoded_url = bytes(signed_in_client("user")._build_url(endpoint).toEncoded()).decode()
         self.assertEqual(parse_qs(urlsplit(encoded_url).query)["cursor"], [cursor])
         repo.list_orders()
         client.get.assert_called_with(endpoint="/functions/v1/orders?limit=20&sort=newest")
@@ -249,25 +254,12 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn(detail.mockup.url, repr(detail))
 
     def test_auth_uses_only_the_user_access_token(self):
-        request = QNetworkRequest(QUrl("http://localhost/functions/v1/orders"))
-        http_module.HttpClient("http://localhost", "genuine-session")._apply_auth(request)
+        client = signed_in_client("genuine-session")
+        request, _ = client._prepare("/functions/v1/orders")
         self.assertEqual(bytes(request.rawHeader(b"Authorization")), b"Bearer genuine-session")
         self.assertFalse(request.hasRawHeader(b"apikey"))
-        empty = QNetworkRequest(QUrl("http://localhost"))
-        http_module.HttpClient("http://localhost", "")._apply_auth(empty)
-        self.assertFalse(empty.hasRawHeader(b"apikey"))
-        self.assertFalse(empty.hasRawHeader(b"Authorization"))
-
-    def test_plugin_services_allow_missing_development_token(self):
-        services = importlib.import_module("atlaspress_test.core.services")
-        with patch.object(
-            services,
-            "load_config_file",
-            return_value={
-                "supabase": {"baseUrl": "http://localhost"},
-            },
-        ):
-            self.assertEqual(services.create_core_services().http_client.access_token, "")
+        response, _ = http_module.HttpClient("http://localhost")._prepare("/functions/v1/orders")
+        self.assertEqual(response.status_code(), 401)
 
     def test_task_preserves_structured_error_and_cancelled_callback_is_suppressed(self):
         service_module = importlib.import_module("atlaspress_test.core.order.order_service")
@@ -323,18 +315,16 @@ class ApiTests(unittest.TestCase):
 
 
 class DialogTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.window = QMainWindow()
         self.iface = Mock()
         self.iface.mainWindow.return_value = self.window
-        self.client = http_module.HttpClient("http://localhost", "owner-a")
         self.manager = TaskManager()
         self.service = Mock()
         self.controller = controller_module.OrderHistoryController(
             self.iface,
-            self.client,
-            self.manager,
-            self.service,
+            order_service=self.service,
+            task_manager=self.manager,
         )
         self.controller.show()
         self.dialog = self.controller._dialog
@@ -723,14 +713,16 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(self.dialog.orderIdLabel.text(), "")
         self.assertIs(self.dialog.listStackedWidget.currentWidget(), self.dialog.listAuthPage)
 
-    def test_reload_with_another_user_starts_clean_and_ignores_old_callbacks(self):
+    def test_reload_with_another_user_starts_clean_and_ignores_old_callbacks(self) -> None:
         self.load_page()
         self.controller.open_order(order_json()["publicOrderId"])
         old_task = self.manager.tasks[-1]
         old_dialog = self.dialog
         self.controller.unload()
-        client = http_module.HttpClient("http://localhost", "owner-b")
-        self.controller = controller_module.OrderHistoryController(self.iface, client, self.manager)
+        replacement_service = Mock()
+        self.controller = controller_module.OrderHistoryController(
+            self.iface, order_service=replacement_service, task_manager=self.manager
+        )
         self.controller.show()
         self.dialog = self.controller._dialog
         old_task._callback(models.OrderDetail.from_json(order_json()), None)
@@ -739,25 +731,46 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(self.dialog.orders_model.orders, [])
         self.assertEqual(self.dialog.orderIdLabel.text(), "")
         self.assertIsNone(self.dialog._pixmap)
-        self.assertIs(self.controller._configured_service._repository._http_client, client)
+        self.assertIs(self.manager.tasks[-1]._service, replacement_service)
         self.load_page((2,))
         self.assertEqual(
             self.dialog.orders_model.orders[0].public_order_id, order_json(2)["publicOrderId"]
         )
 
-    def test_missing_token_shows_instructions_without_request(self):
+    def test_switching_accounts_cancels_old_requests_and_clears_visible_orders(self) -> None:
+        self.load_page()
+        self.controller.open_order(order_json()["publicOrderId"])
+        old_task = self.manager.tasks[-1]
+
+        self.controller.set_session(None)
+        self.assertFalse(self.controller.action.isEnabled())
+        self.assertFalse(self.dialog.isVisible())
+        self.assertEqual(self.dialog.orders_model.orders, [])
+        self.assertEqual(self.dialog.orderIdLabel.text(), "")
+
+        replacement_service = Mock()
+        self.controller.set_session(replacement_service)
+        self.controller.action.trigger()
+        self.assertIs(self.manager.tasks[-1]._service, replacement_service)
+        self.load_page((2,))
+        old_task._callback(models.OrderDetail.from_json(order_json()), None)
+        self.assertTrue(self.controller.action.isEnabled())
+        self.assertEqual(self.dialog.orderIdLabel.text(), "")
+        self.assertEqual(
+            self.dialog.orders_model.orders[0].public_order_id, order_json(2)["publicOrderId"]
+        )
+
+    def test_signed_out_shows_instructions_without_request(self) -> None:
         window = QMainWindow()
         iface = Mock()
         iface.mainWindow.return_value = window
         manager = TaskManager()
-        controller = controller_module.OrderHistoryController(
-            iface, http_module.HttpClient("http://localhost", ""), manager
-        )
+        controller = controller_module.OrderHistoryController(iface, task_manager=manager)
         try:
             controller.show()
             dialog = controller._dialog
             self.assertIs(dialog.listStackedWidget.currentWidget(), dialog.listAuthPage)
-            self.assertIn("reload the plugin", dialog.authConfigLabel.text())
+            self.assertIn("Sign In", dialog.authConfigLabel.text())
             self.assertEqual(manager.tasks, [])
         finally:
             controller.unload()
@@ -772,13 +785,16 @@ class DialogTests(unittest.TestCase):
         self.assertIs(self.dialog.screenStackedWidget.currentWidget(), self.dialog.listScreenPage)
         self.assertIsNone(self.controller._detail)
 
-    def test_401_clears_all_views_and_does_not_retry(self):
+    def test_401_clears_all_views_and_does_not_retry(self) -> None:
         self.load_page()
         self.controller.open_order(order_json()["publicOrderId"])
         count = len(self.manager.tasks)
         self.manager.finish(failure=error(401))
         self.assertEqual(self.dialog.orders_model.orders, [])
         self.assertIs(self.dialog.listStackedWidget.currentWidget(), self.dialog.listAuthPage)
+        message = self.dialog.authConfigLabel.text()
+        self.assertIn("Sign Out", message)
+        self.assertIn("Sign In", message)
         self.assertEqual(len(self.manager.tasks), count)
 
     def test_request_and_unavailable_order_errors(self):
@@ -867,24 +883,68 @@ class DialogTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_invalid_backend_origins_are_rejected(self) -> None:
+        config = importlib.import_module("atlaspress_test.core.config.config")
+        for url in (
+            "https://example.test:invalid",
+            "https://example.test:65536",
+            "https://bad host.test",
+            "https://exam\nple.test",
+            "https://exa\u200dmple.test",
+            "https://example.test?",
+            "https://example.test#",
+            "http://example.test",
+        ):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                config.parse_backend_config(
+                    {"supabase": {"baseUrl": url, "publishableKey": "sb_publishable_example"}}
+                )
+
+    def test_https_and_loopback_http_backend_origins_are_accepted(self) -> None:
+        config = importlib.import_module("atlaspress_test.core.config.config")
+        for url in (
+            "https://example.test",
+            "https://xn--bcher-kva.example",
+            "http://localhost",
+            "http://127.0.0.1:54321",
+            "http://127.0.0.2:54321",
+            "http://[::1]:54321",
+            "http://[0:0:0:0:0:0:0:1]:54321",
+        ):
+            with self.subTest(url=url):
+                result = config.parse_backend_config(
+                    {
+                        "supabase": {
+                            "baseUrl": f" {url}/ ",
+                            "publishableKey": "sb_publishable_example",
+                        }
+                    }
+                )
+                self.assertEqual(result.base_url, url)
+
+    def test_malformed_backend_config_documents_are_rejected(self) -> None:
+        config = importlib.import_module("atlaspress_test.core.config.config")
+        documents: tuple[object, ...] = (
+            None,
+            {},
+            {"supabase": []},
+            {"supabase": {"baseUrl": 42, "publishableKey": "sb_publishable_example"}},
+            {"supabase": {"baseUrl": "https://example.test", "publishableKey": None}},
+        )
+        for document in documents:
+            with self.subTest(document=document), self.assertRaises(ValueError):
+                config.parse_backend_config(document)
+
     def test_server_keys_are_rejected(self):
-        services = importlib.import_module("atlaspress_test.core.services")
+        config = importlib.import_module("atlaspress_test.core.config.config")
         for token in (
             "sb_secret_example",
             "header.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.signature",
         ):
-            with (
-                self.subTest(token_type=token.split(".")[0]),
-                patch.object(
-                    services,
-                    "load_config_file",
-                    return_value={
-                        "supabase": {"baseUrl": "http://localhost", "accessToken": token}
-                    },
-                ),
-            ):
-                with self.assertRaises(ValueError):
-                    services.create_core_services()
+            with self.subTest(token_type=token.split(".")[0]), self.assertRaises(ValueError):
+                config.parse_backend_config(
+                    {"supabase": {"baseUrl": "http://localhost", "publishableKey": token}}
+                )
 
 
 if __name__ == "__main__":

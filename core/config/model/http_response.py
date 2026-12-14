@@ -12,6 +12,7 @@ class HttpResponse:
     error_code: QgsBlockingNetworkRequest.ErrorCode
     error_message: str
     reply: QgsNetworkReplyContent | None
+    status_override: int | None = None
 
     def is_success(self) -> bool:
         if self.error_code != QgsBlockingNetworkRequest.NoError:
@@ -47,6 +48,8 @@ class HttpResponse:
             return ""
 
     def status_code(self) -> int | None:
+        if self.status_override is not None:
+            return self.status_override
         if self.reply is None:
             return None
 

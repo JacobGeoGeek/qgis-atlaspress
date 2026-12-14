@@ -1,5 +1,7 @@
 from typing import Final
 
+from qgis.core import QgsFeedback
+
 from ..config.http_client import HttpClient
 from ..config.model.http_response import HttpResponse, HttpResponseError
 from .models import QuoteResponse, QuoteResponseResult
@@ -9,10 +11,13 @@ class QuoteRepository:
     def __init__(self, http_client: HttpClient):
         self._http_client: Final[HttpClient] = http_client
 
-    def create_quote(self, payload: dict) -> QuoteResponseResult:
+    def create_quote(
+        self, payload: dict[str, object], *, feedback: QgsFeedback | None = None
+    ) -> QuoteResponseResult:
         response: Final[HttpResponse] = self._http_client.post(
             endpoint="/functions/v1/quotes",
             payload=payload,
+            feedback=feedback,
         )
 
         return self._parse_quote_response(response)
@@ -21,10 +26,13 @@ class QuoteRepository:
         self,
         quote_id: str,
         selected_shipping_option_id: str,
+        *,
+        feedback: QgsFeedback | None = None,
     ) -> QuoteResponseResult:
         response: Final[HttpResponse] = self._http_client.patch(
             endpoint=f"/functions/v1/quotes/{quote_id}/shipping-option",
             payload={"selectedShippingOptionId": selected_shipping_option_id},
+            feedback=feedback,
         )
 
         return self._parse_quote_response(response)

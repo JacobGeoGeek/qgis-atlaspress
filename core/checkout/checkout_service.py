@@ -1,3 +1,5 @@
+from qgis.core import QgsFeedback
+
 from ..config.model.http_response import HttpResponseError
 from .checkout_repository import CheckoutRepository
 from .models import CheckoutResponse, CheckoutStatusResponse
@@ -13,8 +15,10 @@ class CheckoutService:
     def __init__(self, checkout_repository: CheckoutRepository):
         self._checkout_repository = checkout_repository
 
-    def create_checkout(self, quote_id: str) -> CheckoutResponse:
-        result = self._checkout_repository.create_checkout(quote_id)
+    def create_checkout(
+        self, quote_id: str, *, feedback: QgsFeedback | None = None
+    ) -> CheckoutResponse:
+        result = self._checkout_repository.create_checkout(quote_id, feedback=feedback)
 
         if result.error:
             raise CheckoutRequestError(result.error)
@@ -24,8 +28,10 @@ class CheckoutService:
 
         return result.checkout
 
-    def get_checkout_status(self, quote_id: str) -> CheckoutStatusResponse:
-        result = self._checkout_repository.get_checkout_status(quote_id)
+    def get_checkout_status(
+        self, quote_id: str, *, feedback: QgsFeedback | None = None
+    ) -> CheckoutStatusResponse:
+        result = self._checkout_repository.get_checkout_status(quote_id, feedback=feedback)
 
         if result.error:
             raise CheckoutRequestError(result.error)

@@ -1,5 +1,7 @@
 from typing import Final
 
+from qgis.core import QgsFeedback
+
 from ..config.http_client import HttpClient
 from ..config.model.http_response import HttpResponse, HttpResponseError
 from .models.metadata_asset import MetadataAssetRequest, MetadataAssetResponse
@@ -11,9 +13,11 @@ class AssetRepository:
     def __init__(self, http_client: HttpClient):
         self._http_client: Final[HttpClient] = http_client
 
-    def create_metadata_asset(self, metadata_asset: MetadataAssetRequest) -> MetadataAssetResponse:
+    def create_metadata_asset(
+        self, metadata_asset: MetadataAssetRequest, *, feedback: QgsFeedback | None = None
+    ) -> MetadataAssetResponse:
         response: Final[HttpResponse] = self._http_client.post(
-            endpoint="/functions/v1/assets", payload=metadata_asset.to_json()
+            endpoint="/functions/v1/assets", payload=metadata_asset.to_json(), feedback=feedback
         )
 
         if not response.is_success():
@@ -37,12 +41,15 @@ class AssetRepository:
             error=None,
         )
 
-    def upload_file(self, file: bytes, upload_url: str) -> UploadFileResponse:
+    def upload_file(
+        self, file: bytes, upload_url: str, *, feedback: QgsFeedback | None = None
+    ) -> UploadFileResponse:
         response: Final[HttpResponse] = self._http_client.put(
             endpoint=upload_url,
             data=file,
             use_auth=False,
             content_type="image/jpeg",
+            feedback=feedback,
         )
 
         if not response.is_success():
@@ -52,9 +59,11 @@ class AssetRepository:
         data: Final[dict] = response.content_json() or {}
         return UploadFileResponse(key=data.get("Key", ""), error=None)
 
-    def complete_upload(self, asset_id: str) -> UploadCompleteResponse:
+    def complete_upload(
+        self, asset_id: str, *, feedback: QgsFeedback | None = None
+    ) -> UploadCompleteResponse:
         response: Final[HttpResponse] = self._http_client.post(
-            endpoint=f"/functions/v1/assets/{asset_id}/complete"
+            endpoint=f"/functions/v1/assets/{asset_id}/complete", feedback=feedback
         )
 
         if not response.is_success():
