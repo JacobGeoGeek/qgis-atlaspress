@@ -44,16 +44,21 @@ make resources RCC=/path/to/rcc
 
 ## Packaging
 
-Build the plugin zip with:
+Build a ZIP for the beta with the project's public configuration.
 
 ```bash
-make package
+make package BACKEND_CONFIG=/path/to/beta-public-config.json
 ```
 
-This target regenerates `resources.py` when its resource manifest is newer and builds
-UI Python files when their `.ui` sources are newer, then creates the archive in `dist/`.
-Use `make -B resources` after icon-only changes. The current archive includes `config.json`; never
-share a ZIP containing a real access token. See the development guide before packaging.
+The ZIP is created in `dist/` and excludes local configuration and session
+credentials. See the [development guide](docs/development.md) for local packaging
+and setup.
+
+## Sign In
+
+Choose **Web > Atlas Press > Sign In** and enter the one-time code sent to your
+approved beta email address. Once you are signed in, you can export a layout or
+open My Orders. **Sign Out** clears the saved session for this QGIS profile.
 
 ## Product Previews
 
