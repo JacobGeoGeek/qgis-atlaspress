@@ -1,6 +1,6 @@
 {
     "supabase": {
-        "baseUrl": "https://your-supabase-url.supabase.co",
-        "accessToken": "your-development-user-access-token"
+        "baseUrl": "http://127.0.0.1:54321",
+        "publishableKey": "sb_publishable_replace_with_your_project_public_key"
     }
 }
