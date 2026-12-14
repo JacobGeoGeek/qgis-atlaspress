@@ -3,16 +3,21 @@ from time import monotonic
 
 from qgis.PyQt.QtCore import QRegularExpression, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import QRegularExpressionValidator
-from qgis.PyQt.QtWidgets import QDialog
+from qgis.PyQt.QtWidgets import QDialog, QWidget
 
-from ...core.auth.session import RestoreResult
+from ...core.auth.session import (
+    AtlasPressSession,
+    RequestCodeResult,
+    RestoreResult,
+    VerifyCodeResult,
+)
 from .sign_in_ui import Ui_SignInDialog
 
 
 class SignInDialog(QDialog, Ui_SignInDialog):
     restore_incomplete = pyqtSignal()
 
-    def __init__(self, session, parent=None):
+    def __init__(self, session: AtlasPressSession, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setupUi(self)
         self._session = session
@@ -51,10 +56,10 @@ class SignInDialog(QDialog, Ui_SignInDialog):
         )
         self.restore_incomplete.emit()
 
-    def _email(self):
+    def _email(self) -> str:
         return self.emailEdit.text().strip()
 
-    def _update_controls(self):
+    def _update_controls(self) -> None:
         email = self._email()
         valid = QRegularExpression(r"\A[^\s@]+@[^\s@]+\z").match(email).hasMatch()
         sent = bool(email and email == self._sent_to)
@@ -74,12 +79,12 @@ class SignInDialog(QDialog, Ui_SignInDialog):
         default_button = self.signInButton if sent else self.sendButton
         default_button.setDefault(True)
 
-    def _set_busy(self, busy, status):
+    def _set_busy(self, busy: bool, status: str) -> None:
         self._busy = busy
         self.statusLabel.setText(status)
         self._update_controls()
 
-    def _send_code(self):
+    def _send_code(self) -> None:
         email = self._email()
         self._set_busy(True, "Sending a sign-in code…")
 
@@ -91,7 +96,7 @@ class SignInDialog(QDialog, Ui_SignInDialog):
             self._set_busy(False, "Unlock the QGIS Authentication Database and try again.")
             return
 
-        def code_requested(result):
+        def code_requested(result: RequestCodeResult) -> None:
             if result in ("sent", "rate-limited"):
                 self._retry_after[email] = monotonic() + 60
             if result == "sent":
@@ -112,11 +117,11 @@ class SignInDialog(QDialog, Ui_SignInDialog):
 
         self._session.request_code(email, code_requested)
 
-    def _verify(self):
+    def _verify(self) -> None:
         self._set_busy(True, "Checking your code…")
         self._session.verify_code(self._email(), self.codeEdit.text(), self._verified)
 
-    def _verified(self, result, message):
+    def _verified(self, result: VerifyCodeResult, message: str) -> None:
         if result == "ready":
             self.accept()
             return
@@ -132,7 +137,7 @@ class SignInDialog(QDialog, Ui_SignInDialog):
         )
         self.codeEdit.setFocus()
 
-    def done(self, result):
+    def done(self, result: int) -> None:
         self._session.cancel()
         self._retry_after.clear()
         self._cooldown.stop()
