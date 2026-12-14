@@ -25,6 +25,7 @@ class OrderHistoryDialog(QDialog, Ui_AtlasPressOrderHistoryDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setupUi(self)
+        self._sign_in_instruction = self.authConfigLabel.text()
         self.statusFilterComboBox.addItem("All orders", None)
         for status in OrderStatus:
             self.statusFilterComboBox.addItem(status.value, status)
@@ -95,7 +96,8 @@ class OrderHistoryDialog(QDialog, Ui_AtlasPressOrderHistoryDialog):
 
         return super().eventFilter(watched, event)
 
-    def clear_user_data(self, preserve_query_controls=False):
+    def clear_user_data(self, preserve_query_controls: bool = False) -> None:
+        self.authConfigLabel.setText(self._sign_in_instruction)
         if not preserve_query_controls:
             self.queryControlsWidget.hide()
         self.refreshStatusLabel.clear()
@@ -129,6 +131,13 @@ class OrderHistoryDialog(QDialog, Ui_AtlasPressOrderHistoryDialog):
         self.screenStackedWidget.setCurrentWidget(self.listScreenPage)
         self.listStackedWidget.setCurrentWidget(self.listAuthPage)
         self.set_loading()
+
+    def show_session_rejected(self) -> None:
+        self.clear_user_data()
+        self.authConfigLabel.setText(
+            "My Orders could not use your current session. In Web > Atlas Press, "
+            "choose Sign Out, then Sign In to try again."
+        )
 
     def reset_query_controls(self):
         status_blocker = QSignalBlocker(self.statusFilterComboBox)

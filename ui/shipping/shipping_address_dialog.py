@@ -1,5 +1,7 @@
+from collections.abc import Callable
+
 from qgis.core import Qgis, QgsApplication, QgsMessageLog
-from qgis.PyQt.QtWidgets import QDialog, QDialogButtonBox
+from qgis.PyQt.QtWidgets import QDialog, QDialogButtonBox, QWidget
 
 from ...core.shipping.models import Country, ShippingAddress
 from ...core.shipping.shipping_service import ShippingService
@@ -12,10 +14,10 @@ class ShippingAddressDialog(QDialog, Ui_AtlasPressShippingDialog):
     def __init__(
         self,
         shipping_service: ShippingService,
-        on_shipping_address_completed: callable,
-        on_back_requested: callable,
-        parent=None,
-    ):
+        on_shipping_address_completed: Callable[[ShippingAddress], None],
+        on_back_requested: Callable[[], None],
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setupUi(self)
 
@@ -23,6 +25,7 @@ class ShippingAddressDialog(QDialog, Ui_AtlasPressShippingDialog):
         self._on_shipping_address_completed = on_shipping_address_completed
         self._on_back_requested = on_back_requested
         self._countries: list[Country] = []
+        self._countries_task: FetchCountriesTask | None = None
         self._current_address: ShippingAddress | None = None
         self._touched_fields: set[str] = set()
         self._show_all_errors = False
@@ -76,6 +79,9 @@ class ShippingAddressDialog(QDialog, Ui_AtlasPressShippingDialog):
         self.stateComboBox.currentIndexChanged.connect(self._validate_form)
 
     def _load_countries(self) -> None:
+        if self._countries_task is not None:
+            return
+
         self._spinner.start()
         self._hide_all_errors()
         self._touched_fields.clear()
@@ -89,16 +95,36 @@ class ShippingAddressDialog(QDialog, Ui_AtlasPressShippingDialog):
         self._set_form_enabled(False)
         self._set_quote_enabled(False)
 
-        QgsApplication.taskManager().addTask(
-            FetchCountriesTask(self._shipping_service, self._on_countries_loaded)
-        )
+        def finished(result: bool, countries: list[Country]) -> None:
+            self._on_countries_loaded(task, result, countries)
 
-    def _on_countries_loaded(self, result: bool, countries: list[Country]) -> None:
+        task = FetchCountriesTask(self._shipping_service, finished)
+        self._countries_task = task
+        QgsApplication.taskManager().addTask(task)
+
+    def done(self, result: int) -> None:
+        task, self._countries_task = self._countries_task, None
+        if task is not None:
+            task.cancel()
+        self._spinner.stop()
+        super().done(result)
+
+    def _on_countries_loaded(
+        self, task: FetchCountriesTask, result: bool, countries: list[Country]
+    ) -> None:
+        if self._countries_task is not task:
+            return
+
+        self._countries_task = None
         self._spinner.stop()
 
         if not result:
-            self.dialogErrorTitleLabel.setText("Could not load shipping countries")
-            self.dialogErrorMessageLabel.setText("Please check your connection and try again.")
+            if task.isCanceled():
+                self.dialogErrorTitleLabel.setText("Shipping country loading cancelled")
+                self.dialogErrorMessageLabel.setText("Choose Retry to continue.")
+            else:
+                self.dialogErrorTitleLabel.setText("Could not load shipping countries")
+                self.dialogErrorMessageLabel.setText("Please check your connection and try again.")
             self.dialogStackedWidget.setCurrentWidget(self.dialogErrorPage)
             return
 

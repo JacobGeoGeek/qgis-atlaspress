@@ -1,7 +1,8 @@
 from qgis.core import QgsApplication
 from qgis.PyQt.QtCore import QObject, QTimer, pyqtSignal
 
-from .models import MockupStatus
+from ..config.model.http_response import HttpResponseError
+from .models import MockupResponse, MockupStatus
 from .tasks import CreateMockupTask, GetMockupTask, RetryMockupTask
 
 
@@ -21,14 +22,13 @@ class MockupPreviewMonitor(QObject):
         self._cache = {}
         self._operation = "create"
 
-    def stop(self):
+    def stop(self) -> None:
         self._generation += 1
         self._timer.stop()
+        self._asset_product_ids_key = None
 
         if self._task is not None:
             self._task.cancel()
-
-        self._asset_product_ids_key = None
 
     def start(self, asset_id, product_id):
         self.stop()
@@ -85,7 +85,9 @@ class MockupPreviewMonitor(QObject):
 
         QgsApplication.taskManager().addTask(self._task)
 
-    def _finished(self, generation, response, error):
+    def _finished(
+        self, generation: int, response: MockupResponse | None, error: HttpResponseError | None
+    ) -> None:
         self._task = None
 
         if generation != self._generation or self._asset_product_ids_key is None:
@@ -98,6 +100,12 @@ class MockupPreviewMonitor(QObject):
                 self._cache.pop(self._asset_product_ids_key, None)
                 self._operation = "create"
             self.failed.emit(error)
+            return
+
+        if response is None:
+            self.failed.emit(
+                HttpResponseError(0, "Product preview request cancelled. Please retry.", [])
+            )
             return
 
         self._cache[self._asset_product_ids_key] = response

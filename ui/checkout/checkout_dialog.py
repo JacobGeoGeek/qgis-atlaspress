@@ -69,12 +69,22 @@ class CheckoutDialog(QDialog, Ui_AtlasPressCheckoutDialog):
         self._pending_checkout_url = None
         self._retry_operation = "create"
         self._show_loading("Preparing secure checkout...")
-        self._checkout_task = CreateCheckoutTask(
+        task = CreateCheckoutTask(
             self._checkout_service,
             quote.quote_id,
             self._on_checkout_created,
         )
-        QgsApplication.taskManager().addTask(self._checkout_task)
+        self._checkout_task = task
+        task.taskTerminated.connect(lambda: self._on_checkout_task_terminated(task))
+        QgsApplication.taskManager().addTask(task)
+
+    def _on_checkout_task_terminated(self, task: QgsTask) -> None:
+        if self._checkout_task is not task or not task.isCanceled():
+            return
+        self._checkout_task = None
+        self._show_error(
+            None, "Checkout preparation cancelled.", recovery_message="Choose Retry to continue."
+        )
 
     def _on_checkout_created(
         self,
@@ -140,6 +150,23 @@ class CheckoutDialog(QDialog, Ui_AtlasPressCheckoutDialog):
 
     def _on_fatal_error(self, error: HttpResponseError) -> None:
         if self._closed:
+            return
+
+        if error.status_code == 401:
+            recovery = (
+                "In Web > Atlas Press, choose Sign Out, then Sign In. "
+                "Open My Orders to check this payment."
+            )
+            if self.browser_checkout_open:
+                recovery = (
+                    "If payment is still pending, finish it in the existing Stripe tab. " + recovery
+                )
+            self._show_error(
+                None,
+                "Your AtlasPress session could not be verified.",
+                retry_enabled=False,
+                recovery_message=recovery,
+            )
             return
 
         self._show_error(error, "Could not refresh payment status.", False)
@@ -212,6 +239,8 @@ class CheckoutDialog(QDialog, Ui_AtlasPressCheckoutDialog):
         error: HttpResponseError | None,
         fallback_message: str,
         retry_enabled: bool = True,
+        *,
+        recovery_message: str | None = None,
     ) -> None:
         self._spinner.stop()
         self.checkoutErrorTitleLabel.setText(error.message if error else fallback_message)
@@ -220,11 +249,13 @@ class CheckoutDialog(QDialog, Ui_AtlasPressCheckoutDialog):
             "\n".join(f"• {message}" for message in detail_messages)
         )
         self.checkoutErrorDetailsLabel.setVisible(bool(detail_messages))
-        self.checkoutErrorMessageLabel.setText(
-            "Review the details and try again."
-            if retry_enabled
-            else "Close this window and restart the AtlasPress order flow."
-        )
+        if recovery_message is None:
+            recovery_message = (
+                "Review the details and try again."
+                if retry_enabled
+                else "Close this window and restart the AtlasPress order flow."
+            )
+        self.checkoutErrorMessageLabel.setText(recovery_message)
         self.checkoutStackedWidget.setCurrentWidget(self.checkoutErrorPage)
         self._set_action("Retry", retry_enabled)
         self._set_close_enabled(True)
@@ -264,6 +295,10 @@ class CheckoutDialog(QDialog, Ui_AtlasPressCheckoutDialog):
         message_box.setDefaultButton(QMessageBox.StandardButton.Cancel)
         return message_box.exec() == QMessageBox.StandardButton.Close
 
+    @property
+    def browser_checkout_open(self) -> bool:
+        return self._payment_status is CheckoutStatus.PENDING
+
     def reject(self) -> None:
         if not self._confirm_pending_close():
             return
@@ -283,7 +318,8 @@ class CheckoutDialog(QDialog, Ui_AtlasPressCheckoutDialog):
 
     def _stop_background_work(self) -> None:
         self._closed = True
+        task, self._checkout_task = self._checkout_task, None
+        self._spinner.stop()
         self._status_monitor.stop()
-        if self._checkout_task is not None:
-            self._checkout_task.cancel()
-            self._checkout_task = None
+        if task is not None:
+            task.cancel()

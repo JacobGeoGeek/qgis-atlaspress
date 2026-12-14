@@ -109,7 +109,7 @@
            <item>
             <widget class="QLabel" name="authMessageLabel">
              <property name="text">
-              <string>A valid development user session is required.</string>
+              <string>Sign in to view your AtlasPress orders.</string>
              </property>
              <property name="alignment">
               <set>Qt::AlignmentFlag::AlignCenter</set>
@@ -122,20 +122,7 @@
            <item>
             <widget class="QLabel" name="authConfigLabel">
              <property name="text">
-              <string>Update accessToken in the installed plugin's config.json and reload the plugin.</string>
-             </property>
-             <property name="alignment">
-              <set>Qt::AlignmentFlag::AlignCenter</set>
-             </property>
-             <property name="wordWrap">
-              <bool>true</bool>
-             </property>
-            </widget>
-           </item>
-           <item>
-            <widget class="QLabel" name="authDevelopmentLabel">
-             <property name="text">
-              <string>Login and token refresh are not implemented.</string>
+              <string>Choose Sign In from the AtlasPress menu.</string>
              </property>
              <property name="alignment">
               <set>Qt::AlignmentFlag::AlignCenter</set>

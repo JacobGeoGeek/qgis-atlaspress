@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>SignInDialog</class>
+ <widget class="QDialog" name="SignInDialog">
+  <property name="windowTitle"><string>Sign in to AtlasPress</string></property>
+  <property name="windowIcon">
+   <iconset>:/plugins/atlas_press/resources/icons/atlas_press.svg</iconset>
+  </property>
+  <property name="minimumWidth"><number>390</number></property>
+  <layout class="QVBoxLayout" name="verticalLayout">
+   <item><widget class="QLabel" name="introLabel">
+    <property name="text"><string>Enter the email address approved for the AtlasPress beta.</string></property>
+    <property name="wordWrap"><bool>true</bool></property>
+   </widget></item>
+   <item><widget class="QLabel" name="emailLabel">
+    <property name="text"><string>&amp;Email address</string></property>
+    <property name="buddy"><cstring>emailEdit</cstring></property>
+   </widget></item>
+   <item><widget class="QLineEdit" name="emailEdit"/></item>
+   <item><widget class="QLabel" name="codeLabel">
+    <property name="text"><string>Six-digit &amp;code</string></property>
+    <property name="buddy"><cstring>codeEdit</cstring></property>
+   </widget></item>
+   <item><widget class="QLineEdit" name="codeEdit">
+    <property name="maxLength"><number>6</number></property>
+   </widget></item>
+   <item><widget class="QLabel" name="statusLabel">
+    <property name="wordWrap"><bool>true</bool></property>
+   </widget></item>
+   <item><layout class="QHBoxLayout" name="buttons">
+    <item><widget class="QPushButton" name="sendButton">
+     <property name="text"><string>Send Code</string></property>
+    </widget></item>
+    <item><widget class="QPushButton" name="signInButton">
+     <property name="text"><string>Sign In</string></property>
+    </widget></item>
+    <item><widget class="QPushButton" name="cancelButton">
+     <property name="text"><string>Cancel</string></property>
+    </widget></item>
+   </layout></item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

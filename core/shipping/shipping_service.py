@@ -1,6 +1,8 @@
 import re
 from typing import Final
 
+from qgis.core import QgsFeedback
+
 from .models import Country, ShippingAddress, ShippingValidationResult
 from .shipping_repository import ShippingRepository
 
@@ -17,8 +19,8 @@ class ShippingService:
     def __init__(self, shipping_repository: ShippingRepository):
         self._shipping_repository = shipping_repository
 
-    def get_countries(self) -> list[Country]:
-        result = self._shipping_repository.get_countries()
+    def get_countries(self, *, feedback: QgsFeedback | None = None) -> list[Country]:
+        result = self._shipping_repository.get_countries(feedback=feedback)
 
         if result.error:
             raise Exception(f"Error fetching supported countries: {result.error.message}")

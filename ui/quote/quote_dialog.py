@@ -1,4 +1,6 @@
-from qgis.core import QgsApplication
+from collections.abc import Callable
+
+from qgis.core import QgsApplication, QgsTask
 from qgis.PyQt.QtCore import Qt, QUrl
 from qgis.PyQt.QtGui import QPixmap
 from qgis.PyQt.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
@@ -29,11 +31,11 @@ class QuoteDialog(QDialog, Ui_AtlasPressQuoteDialog):
         self,
         quote_service: QuoteService,
         order_state: OrderState,
-        on_quote_updated: callable,
-        on_continue_requested: callable,
-        on_back_requested: callable,
-        parent=None,
-    ):
+        on_quote_updated: Callable[[QuoteResponse], None],
+        on_continue_requested: Callable[[], None],
+        on_back_requested: Callable[[], None],
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setupUi(self)
 
@@ -44,6 +46,8 @@ class QuoteDialog(QDialog, Ui_AtlasPressQuoteDialog):
         self._on_back_requested = on_back_requested
         self._network_manager = QNetworkAccessManager(self)
         self._current_quote: QuoteResponse | None = None
+        self._quote_task: QgsTask | None = None
+        self._image_reply: QNetworkReply | None = None
         self._pending_shipping_option_id: str | None = None
         self._last_failed_operation = "create"
         self._rendering_shipping_options = False
@@ -82,12 +86,8 @@ class QuoteDialog(QDialog, Ui_AtlasPressQuoteDialog):
 
         self._last_failed_operation = "create"
         self._show_loading("Calculating your quote...")
-        QgsApplication.taskManager().addTask(
-            CreateQuoteTask(
-                self._quote_service,
-                quote_payload,
-                self._on_quote_created,
-            )
+        self._start_quote_task(
+            CreateQuoteTask(self._quote_service, quote_payload, self._on_quote_created)
         )
 
     def _request_shipping_option_update(self, shipping_option_id: str) -> None:
@@ -97,7 +97,7 @@ class QuoteDialog(QDialog, Ui_AtlasPressQuoteDialog):
         self._pending_shipping_option_id = shipping_option_id
         self._last_failed_operation = "update"
         self._show_loading("Updating shipping method...")
-        QgsApplication.taskManager().addTask(
+        self._start_quote_task(
             UpdateShippingOptionTask(
                 self._quote_service,
                 self._current_quote.quote_id,
@@ -106,12 +106,25 @@ class QuoteDialog(QDialog, Ui_AtlasPressQuoteDialog):
             )
         )
 
+    def _start_quote_task(self, task: QgsTask) -> None:
+        self._quote_task = task
+        task.taskTerminated.connect(lambda: self._on_quote_task_terminated(task))
+        QgsApplication.taskManager().addTask(task)
+
+    def _on_quote_task_terminated(self, task: QgsTask) -> None:
+        if self._quote_task is not task or not task.isCanceled():
+            return
+        self._quote_task = None
+        self._show_error(None, "Quote request cancelled.")
+        self.quoteErrorMessageLabel.setText("Choose Retry to continue.")
+
     def _on_quote_created(
         self,
         result: bool,
         quote: QuoteResponse | None,
         error: HttpResponseError | None,
     ) -> None:
+        self._quote_task = None
         if not result or quote is None:
             self._show_error(error, "Could not calculate quote.")
             return
@@ -125,6 +138,7 @@ class QuoteDialog(QDialog, Ui_AtlasPressQuoteDialog):
         quote: QuoteResponse | None,
         error: HttpResponseError | None,
     ) -> None:
+        self._quote_task = None
         if not result or quote is None:
             self._show_error(error, "Could not update shipping method.")
             return
@@ -308,7 +322,21 @@ class QuoteDialog(QDialog, Ui_AtlasPressQuoteDialog):
         )
         return f"{option.name} - {self._format_price(currency, option.rate)}{estimated_days}"
 
+    def done(self, result: int) -> None:
+        task, self._quote_task = self._quote_task, None
+        if task is not None:
+            task.cancel()
+        self._abort_product_image()
+        self._spinner.stop()
+        super().done(result)
+
+    def _abort_product_image(self) -> None:
+        reply, self._image_reply = self._image_reply, None
+        if reply is not None:
+            reply.abort()
+
     def _load_product_image(self, url: str) -> None:
+        self._abort_product_image()
         if not url:
             self._show_product_placeholder()
             return
@@ -319,9 +347,14 @@ class QuoteDialog(QDialog, Ui_AtlasPressQuoteDialog):
             return
 
         reply = self._network_manager.get(QNetworkRequest(image_url))
+        self._image_reply = reply
         reply.finished.connect(lambda: self._on_product_image_loaded(reply))
 
     def _on_product_image_loaded(self, reply: QNetworkReply) -> None:
+        reply.deleteLater()
+        if reply is not self._image_reply:
+            return
+        self._image_reply = None
         if reply.error() != QNetworkReply.NetworkError.NoError:
             self._show_product_placeholder()
         else:
@@ -338,8 +371,6 @@ class QuoteDialog(QDialog, Ui_AtlasPressQuoteDialog):
                         Qt.TransformationMode.SmoothTransformation,
                     )
                 )
-
-        reply.deleteLater()
 
     def _show_product_placeholder(self) -> None:
         self.productThumbnailLabel.setText("No\nimage")

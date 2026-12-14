@@ -1,5 +1,7 @@
 from typing import Final
 
+from qgis.core import QgsFeedback
+
 from ..config.http_client import HttpClient
 from ..config.model.http_response import HttpResponse, HttpResponseError
 from .models import CountriesResponse, Country, CountryState
@@ -9,8 +11,10 @@ class ShippingRepository:
     def __init__(self, http_client: HttpClient):
         self._http_client = http_client
 
-    def get_countries(self) -> CountriesResponse:
-        response: Final[HttpResponse] = self._http_client.get(endpoint="/functions/v1/countries")
+    def get_countries(self, *, feedback: QgsFeedback | None = None) -> CountriesResponse:
+        response: Final[HttpResponse] = self._http_client.get(
+            endpoint="/functions/v1/countries", feedback=feedback
+        )
 
         if not response.is_success():
             error: Final[HttpResponseError] = HttpResponseError.from_response(response)

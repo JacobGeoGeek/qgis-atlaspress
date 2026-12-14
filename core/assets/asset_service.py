@@ -2,7 +2,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
-from qgis.core import QgsLayoutExporter
+from qgis.core import QgsFeedback, QgsLayoutExporter
 from qgis.gui import QgsLayoutDesignerInterface
 from qgis.PyQt.QtCore import QBuffer, QIODevice, QSize
 from qgis.PyQt.QtGui import QImage
@@ -47,7 +47,9 @@ class AssetService:
             ),
         )
 
-    def upload_export(self, exported: ExportedLayout) -> str:
+    def upload_export(
+        self, exported: ExportedLayout, *, feedback: QgsFeedback | None = None
+    ) -> str:
         content = normalize_print_image(
             exported.content,
             exported.metadata.width_px,
@@ -66,21 +68,22 @@ class AssetService:
             # Qt's integer dots/metre round-trip gives 299.9994 for 300 DPI.
             dpi=round(image.dotsPerMeterX() * 0.0254),
         )
-        response = self._asset_repository.create_metadata_asset(metadata)
+        response = self._asset_repository.create_metadata_asset(metadata, feedback=feedback)
 
         if response.error:
             raise ValueError(response.error.message)
-        if not response.is_signed_upload_url_valid() or not response.asset_id:
+        upload_url = response.signed_upload_url
+        if not isinstance(upload_url, str) or not upload_url or not response.asset_id:
             raise ValueError("Could not prepare the map upload. Please try again.")
 
         uploaded = self._asset_repository.upload_file(
-            file=content, upload_url=response.signed_upload_url
+            file=content, upload_url=upload_url, feedback=feedback
         )
 
         if uploaded.error:
             raise ValueError(uploaded.error.message)
 
-        completed = self._asset_repository.complete_upload(response.asset_id)
+        completed = self._asset_repository.complete_upload(response.asset_id, feedback=feedback)
 
         if completed.error:
             raise ValueError(completed.error.message)

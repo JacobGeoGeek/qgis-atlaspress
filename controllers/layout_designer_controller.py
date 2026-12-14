@@ -3,17 +3,12 @@ from typing import Final
 from qgis.core import Qgis, QgsLayout, QgsLayoutItem, QgsLayoutItemPage, QgsMessageLog
 from qgis.gui import QgsLayoutDesignerInterface
 from qgis.PyQt.QtGui import QAction, QIcon
-from qgis.PyQt.QtWidgets import QMenu, QToolBar
+from qgis.PyQt.QtWidgets import QDialog, QMenu, QToolBar
 
 from ..core import (
-    AssetService,
-    CheckoutService,
     CoreServices,
     OrderState,
-    ProductService,
     QuoteResponse,
-    QuoteService,
-    ShippingService,
 )
 from ..core.product.models.product import Product
 from ..core.shipping.models import ShippingAddress
@@ -27,18 +22,13 @@ class LayoutDesignerController:
     def __init__(
         self,
         designer: QgsLayoutDesignerInterface,
-        core_services: CoreServices,
-    ):
+        core_services: CoreServices | None,
+    ) -> None:
         self._designer: QgsLayoutDesignerInterface = designer
         self._designer_id: Final[int] = id(self._designer)
 
-        self._asset_service: AssetService = core_services.asset_service
-        self._checkout_service: CheckoutService = core_services.checkout_service
-        self._product_service: ProductService = core_services.product_service
-        self._shipping_service: ShippingService = core_services.shipping_service
-        self._quote_service: QuoteService = core_services.quote_service
-        self._mockup_service = core_services.mockup_service
-        self._order_state: Final[OrderState] = OrderState()
+        self._services = core_services
+        self._order_state = OrderState()
         self._shipping_dialog: ShippingAddressDialog | None = None
         self._quote_dialog: QuoteDialog | None = None
         self._checkout_dialog: CheckoutDialog | None = None
@@ -55,6 +45,33 @@ class LayoutDesignerController:
             objectName="actionExportToAtlasPress",
         )
         self._atlas_press_action.triggered.connect(self._upload_layout_file)
+        self._atlas_press_action.setEnabled(core_services is not None)
+
+    @property
+    def checkout_opened(self) -> bool:
+        return self._checkout_dialog is not None and self._checkout_dialog.browser_checkout_open
+
+    def set_session(self, services: CoreServices | None) -> None:
+        self._clear_workflow()
+        self._services = services
+        self._atlas_press_action.setEnabled(services is not None)
+
+    def _clear_workflow(self):
+        for dialog in (
+            self._product_dialog,
+            self._shipping_dialog,
+            self._quote_dialog,
+            self._checkout_dialog,
+        ):
+            if dialog is not None:
+                # Finish the local dialog directly, including during a browser checkout.
+                dialog.done(QDialog.DialogCode.Rejected)
+                dialog.deleteLater()
+        self._product_dialog = None
+        self._shipping_dialog = None
+        self._quote_dialog = None
+        self._checkout_dialog = None
+        self._order_state = OrderState()
 
     def add_export_to_atlas_actions(self):
         QgsMessageLog.logMessage(
@@ -66,7 +83,8 @@ class LayoutDesignerController:
         self._add_export_to_atlas_action_to_layout_toolbar()
         self._add_export_to_atlas_action_to_atlas_menu()
 
-    def remove_export_to_atlas_actions(self):
+    def remove_export_to_atlas_actions(self) -> None:
+        self.set_session(None)
         layout_toolbar: Final[QToolBar] = self._designer.layoutToolbar()
 
         if layout_toolbar is not None:
@@ -176,14 +194,26 @@ class LayoutDesignerController:
             level=Qgis.Info,
         )
 
-    def _upload_layout_file(self, checked: bool = False):
+    def _upload_layout_file(self, checked: bool = False) -> None:
+        if self._services is None:
+            return
+
+        checkout = self._checkout_dialog
+        if checkout is not None and checkout.isVisible() and checkout.browser_checkout_open:
+            if checkout.isMinimized():
+                checkout.showNormal()
+            checkout.raise_()
+            checkout.activateWindow()
+            return
+
         if not self._validate_designer_layout(self._designer):
             return
 
+        self._clear_workflow()
         self._product_dialog = ProductDialog(
-            product_service=self._product_service,
-            asset_service=self._asset_service,
-            mockup_service=self._mockup_service,
+            product_service=self._services.product_service,
+            asset_service=self._services.asset_service,
+            mockup_service=self._services.mockup_service,
             designer=self._designer,
             on_product_uploaded=self._on_product_uploaded,
         )
@@ -192,7 +222,7 @@ class LayoutDesignerController:
     def _on_product_uploaded(self, product: Product, asset_id: str) -> None:
         self._order_state.set_uploaded_product(product, asset_id)
         self._shipping_dialog = ShippingAddressDialog(
-            self._shipping_service,
+            self._services.shipping_service,
             self._on_shipping_address_completed,
             self._on_shipping_back_requested,
         )
@@ -206,7 +236,7 @@ class LayoutDesignerController:
             level=Qgis.Info,
         )
         self._quote_dialog = QuoteDialog(
-            self._quote_service,
+            self._services.quote_service,
             self._order_state,
             self._on_quote_updated,
             self._on_checkout_requested,
@@ -224,7 +254,7 @@ class LayoutDesignerController:
 
     def _on_checkout_requested(self) -> None:
         self._checkout_dialog = CheckoutDialog(
-            self._checkout_service,
+            self._services.checkout_service,
             self._order_state,
         )
         self._checkout_dialog.show()

@@ -1,6 +1,6 @@
 from typing import Final
 
-from qgis.core import Qgis, QgsMessageLog
+from qgis.core import Qgis, QgsFeedback, QgsMessageLog
 
 from ..config.http_client import HttpClient
 from ..config.model.http_response import HttpResponse, HttpResponseError
@@ -16,10 +16,13 @@ class CheckoutRepository:
     def __init__(self, http_client: HttpClient):
         self._http_client: Final[HttpClient] = http_client
 
-    def create_checkout(self, quote_id: str) -> CheckoutResponseResult:
+    def create_checkout(
+        self, quote_id: str, *, feedback: QgsFeedback | None = None
+    ) -> CheckoutResponseResult:
         response: Final[HttpResponse] = self._http_client.post(
             endpoint="/functions/v1/checkout",
             payload={"quoteId": quote_id},
+            feedback=feedback,
         )
 
         if not response.is_success():
@@ -57,9 +60,11 @@ class CheckoutRepository:
 
         return CheckoutResponseResult(checkout=checkout, error=None)
 
-    def get_checkout_status(self, quote_id: str) -> CheckoutStatusResponseResult:
+    def get_checkout_status(
+        self, quote_id: str, *, feedback: QgsFeedback | None = None
+    ) -> CheckoutStatusResponseResult:
         response: Final[HttpResponse] = self._http_client.get(
-            endpoint=f"/functions/v1/checkout/{quote_id}/status"
+            endpoint=f"/functions/v1/checkout/{quote_id}/status", feedback=feedback
         )
 
         if not response.is_success():

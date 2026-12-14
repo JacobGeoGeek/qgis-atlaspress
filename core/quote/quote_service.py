@@ -1,3 +1,5 @@
+from qgis.core import QgsFeedback
+
 from ..config.model.http_response import HttpResponseError
 from .models import QuoteResponse
 from .quote_repository import QuoteRepository
@@ -13,8 +15,10 @@ class QuoteService:
     def __init__(self, quote_repository: QuoteRepository):
         self._quote_repository = quote_repository
 
-    def create_quote(self, payload: dict) -> QuoteResponse:
-        result = self._quote_repository.create_quote(payload)
+    def create_quote(
+        self, payload: dict[str, object], *, feedback: QgsFeedback | None = None
+    ) -> QuoteResponse:
+        result = self._quote_repository.create_quote(payload, feedback=feedback)
 
         if result.error:
             raise QuoteRequestError(result.error)
@@ -28,10 +32,13 @@ class QuoteService:
         self,
         quote_id: str,
         selected_shipping_option_id: str,
+        *,
+        feedback: QgsFeedback | None = None,
     ) -> QuoteResponse:
         result = self._quote_repository.update_shipping_option(
             quote_id,
             selected_shipping_option_id,
+            feedback=feedback,
         )
 
         if result.error:
