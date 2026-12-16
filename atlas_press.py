@@ -94,7 +94,8 @@ class AtlasPress:
         )
 
         self._order_history_controller.set_session(
-            self._services.order_service if self._services is not None else None
+            self._services.order_service if self._services is not None else None,
+            self._services.checkout_service if self._services is not None else None,
         )
 
         for controller in self._layout_designer_controllers_by_designer.values():

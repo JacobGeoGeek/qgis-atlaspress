@@ -426,10 +426,31 @@ class Ui_AtlasPressOrderHistoryDialog(object):
             4, QtWidgets.QFormLayout.ItemRole.FieldRole, self.paidAtLabel
         )
         self.detailLayout.addWidget(self.paymentGroupBox)
+        self.checkoutActions = QtWidgets.QWidget(parent=self.detailScrollContents)
+        self.checkoutActions.setObjectName("checkoutActions")
+        self.checkoutActionsLayout = QtWidgets.QHBoxLayout(self.checkoutActions)
+        self.checkoutActionsLayout.setContentsMargins(0, 0, 0, 0)
+        self.checkoutActionsLayout.setObjectName("checkoutActionsLayout")
+        self.checkoutButton = QtWidgets.QPushButton(parent=self.checkoutActions)
+        self.checkoutButton.setObjectName("checkoutButton")
+        self.checkoutActionsLayout.addWidget(self.checkoutButton)
+        self.cancelCheckoutButton = QtWidgets.QPushButton(parent=self.checkoutActions)
+        self.cancelCheckoutButton.setObjectName("cancelCheckoutButton")
+        self.checkoutActionsLayout.addWidget(self.cancelCheckoutButton)
         spacerItem2 = QtWidgets.QSpacerItem(
+            0, 0, QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum
+        )
+        self.checkoutActionsLayout.addItem(spacerItem2)
+        self.detailLayout.addWidget(self.checkoutActions)
+        self.checkoutNote = QtWidgets.QLabel(parent=self.detailScrollContents)
+        self.checkoutNote.setWordWrap(True)
+        self.checkoutNote.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.checkoutNote.setObjectName("checkoutNote")
+        self.detailLayout.addWidget(self.checkoutNote)
+        spacerItem3 = QtWidgets.QSpacerItem(
             20, 20, QtWidgets.QSizePolicy.Policy.Minimum, QtWidgets.QSizePolicy.Policy.Expanding
         )
-        self.detailLayout.addItem(spacerItem2)
+        self.detailLayout.addItem(spacerItem3)
         self.detailScrollArea.setWidget(self.detailScrollContents)
         self.detailContentPageLayout.addWidget(self.detailScrollArea)
         self.detailStackedWidget.addWidget(self.detailContentPage)
@@ -450,10 +471,10 @@ class Ui_AtlasPressOrderHistoryDialog(object):
         self.refreshOrdersButton = QtWidgets.QPushButton(parent=AtlasPressOrderHistoryDialog)
         self.refreshOrdersButton.setObjectName("refreshOrdersButton")
         self.footerActionsLayout.addWidget(self.refreshOrdersButton)
-        spacerItem3 = QtWidgets.QSpacerItem(
+        spacerItem4 = QtWidgets.QSpacerItem(
             40, 20, QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum
         )
-        self.footerActionsLayout.addItem(spacerItem3)
+        self.footerActionsLayout.addItem(spacerItem4)
         self.buttonsActions = QtWidgets.QDialogButtonBox(parent=AtlasPressOrderHistoryDialog)
         self.buttonsActions.setStandardButtons(QtWidgets.QDialogButtonBox.StandardButton.Close)
         self.buttonsActions.setObjectName("buttonsActions")
@@ -566,6 +587,10 @@ class Ui_AtlasPressOrderHistoryDialog(object):
             )
         )
         self.paidAtCaption.setText(_translate("AtlasPressOrderHistoryDialog", "Paid"))
+        self.checkoutButton.setText(_translate("AtlasPressOrderHistoryDialog", "Start checkout"))
+        self.cancelCheckoutButton.setText(
+            _translate("AtlasPressOrderHistoryDialog", "Cancel checkout")
+        )
         self.refreshOrdersButton.setText(
             _translate("AtlasPressOrderHistoryDialog", "Refresh Orders")
         )

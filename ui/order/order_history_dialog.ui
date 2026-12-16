@@ -750,6 +750,38 @@
                  </property>
                 </widget>
                </item>
+               <item>
+                <widget class="QWidget" name="checkoutActions">
+                 <layout class="QHBoxLayout" name="checkoutActionsLayout">
+                  <property name="leftMargin"><number>0</number></property>
+                  <property name="topMargin"><number>0</number></property>
+                  <property name="rightMargin"><number>0</number></property>
+                  <property name="bottomMargin"><number>0</number></property>
+                  <item>
+                   <widget class="QPushButton" name="checkoutButton">
+                    <property name="text"><string>Start checkout</string></property>
+                   </widget>
+                  </item>
+                  <item>
+                   <widget class="QPushButton" name="cancelCheckoutButton">
+                    <property name="text"><string>Cancel checkout</string></property>
+                   </widget>
+                  </item>
+                  <item>
+                   <spacer name="checkoutActionsSpacer">
+                    <property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property>
+                    <property name="sizeHint" stdset="0"><size><width>0</width><height>0</height></size></property>
+                   </spacer>
+                  </item>
+                 </layout>
+                </widget>
+               </item>
+               <item>
+                <widget class="QLabel" name="checkoutNote">
+                 <property name="wordWrap"><bool>true</bool></property>
+                 <property name="textFormat"><enum>Qt::TextFormat::PlainText</enum></property>
+                </widget>
+               </item>
                <property name="alignment">
                 <set>Qt::AlignmentFlag::AlignTop</set>
                </property>

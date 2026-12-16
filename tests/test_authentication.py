@@ -169,6 +169,9 @@ def run_profile_step(phase, profile):
                 endpoint.reply.return_value = BlockingReply({"error": "Unauthorized"}, status=401)
                 return QgsBlockingNetworkRequest.NetworkError
             payload = {"orders": [], "nextCursor": None}
+        elif path == "/functions/v1/checkout/unpaid":
+            check.assertEqual(token, b"Bearer fake-access-3")
+            payload = {"quotes": []}
         elif path == f"/functions/v1/checkout/{QUOTE_ID}/status":
             check.assertEqual(token, b"Bearer fake-access-3")
             payload = {
@@ -266,6 +269,7 @@ def run_profile_step(phase, profile):
                 )
                 check.assertEqual(order_tokens, [b"Bearer fake-access-2", b"Bearer fake-access-3"])
                 check.assertEqual(storage.load(), "fake-refresh-3")
+                wait_until(lambda: orders._checkout_task is None)
                 checkout = plugin._services.checkout_service.create_checkout(QUOTE_ID)
                 check.assertEqual(checkout.stripe_session_id, "mock-stripe-session")
                 status = plugin._services.checkout_service.get_checkout_status(QUOTE_ID)
@@ -275,6 +279,7 @@ def run_profile_step(phase, profile):
                     [
                         "/functions/v1/orders",
                         "/functions/v1/orders",
+                        "/functions/v1/checkout/unpaid",
                         "/functions/v1/checkout",
                         f"/functions/v1/checkout/{QUOTE_ID}/status",
                     ],

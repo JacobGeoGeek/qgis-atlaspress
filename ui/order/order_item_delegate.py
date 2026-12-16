@@ -1,6 +1,13 @@
-from qgis.PyQt.QtCore import QRect, QRectF, QSize, Qt
+from qgis.PyQt.QtCore import QModelIndex, QRect, QRectF, QSize, Qt
 from qgis.PyQt.QtGui import QFont, QFontMetrics, QPainter, QPalette
-from qgis.PyQt.QtWidgets import QPushButton, QStyle, QStyledItemDelegate, QStyleOptionButton
+from qgis.PyQt.QtWidgets import (
+    QAbstractItemView,
+    QPushButton,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionButton,
+    QStyleOptionViewItem,
+)
 
 from .order_list_model import OrderListModel
 
@@ -8,7 +15,7 @@ from .order_list_model import OrderListModel
 class OrderItemDelegate(QStyledItemDelegate):
     """Paint the reference card layout while retaining Qt's virtual list behavior."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent: QAbstractItemView | None = None) -> None:
         super().__init__(parent)
         # Share one native button's style and sizing across the virtual list rows.
         self._details_button = QPushButton("View Details", parent)
@@ -16,47 +23,30 @@ class OrderItemDelegate(QStyledItemDelegate):
         self._details_button.hide()
 
     def _layout(self, option, index):
-        order = index.data(OrderListModel.OrderRole)
+        card = index.data(OrderListModel.CardRole)
         width = option.rect.width()
 
         if width <= 0:
             width = self.parent().viewport().width()
-        padding, margin, gap = 12, 4, 8
+        padding = 12
+        margin = 4
+        gap = 8
         content_width = max(1, width - 2 * (padding + margin))
 
         bold = QFont(option.font)
         bold.setBold(True)
-        small = QFont(option.font)
-        small.setPointSizeF(max(8, option.font.pointSizeF() - 1))
-
-        metrics, bold_metrics, small_metrics = (
-            QFontMetrics(font) for font in (option.font, bold, small)
-        )
-
-        date = order.created_at.astimezone().strftime("%b %d, %Y")
-        status = order.status.value
-        date_width = small_metrics.horizontalAdvance(date)
-        status_width = bold_metrics.horizontalAdvance(status) + 16
-        stacked_header = date_width + status_width + gap > content_width
-        header_height = (
-            bold_metrics.height() + small_metrics.height() + gap
-            if stacked_header
-            else max(bold_metrics.height(), small_metrics.height())
-        )
-
-        product = order.product.summary if order.product else "Product details unavailable"
-        product += f" - Qty {order.quantity}"
+        metrics = QFontMetrics(option.font)
+        bold_metrics = QFontMetrics(bold)
+        header_height = bold_metrics.height()
         product_height = metrics.boundingRect(
             QRect(0, 0, content_width, 100000),
             Qt.TextFlag.TextWordWrap,
-            product,
+            card.product,
         ).height()
 
         button_size = self._details_button.sizeHint()
-        total = f"{order.currency} {order.total:.2f}"
-
         stacked_footer = (
-            bold_metrics.horizontalAdvance(total) + button_size.width() + gap > content_width
+            bold_metrics.horizontalAdvance(card.total) + button_size.width() + gap > content_width
         )
         footer_height = (
             bold_metrics.height() + button_size.height() + gap
@@ -72,24 +62,22 @@ class OrderItemDelegate(QStyledItemDelegate):
             "margin": margin,
             "gap": gap,
             "bold": bold,
-            "small": small,
-            "date": date,
-            "date_width": date_width,
-            "status": status,
+            "status": bold_metrics.elidedText(
+                card.status, Qt.TextElideMode.ElideRight, max(0, content_width - 16)
+            ),
             "header_height": header_height,
-            "stacked_header": stacked_header,
-            "product": product,
+            "product": card.product,
             "product_height": product_height,
             "button_size": button_size,
-            "total": total,
+            "total": card.total,
             "stacked_footer": stacked_footer,
         }
 
-    def sizeHint(self, option, index):
+    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         layout = self._layout(option, index)
         return QSize(layout["width"], layout["height"])
 
-    def paint(self, painter, option, index):
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         layout = self._layout(option, index)
         palette = self.parent().window().palette()
         highlighted = bool(
@@ -132,28 +120,10 @@ class OrderItemDelegate(QStyledItemDelegate):
         painter.drawEllipse(dot)
         painter.setPen(text)
 
-        status_width = (
-            content.width()
-            if layout["stacked_header"]
-            else content.width() - layout["date_width"] - layout["gap"]
-        )
-
         painter.drawText(
-            QRect(content.x() + 16, content.y(), status_width - 16, line_height),
+            QRect(content.x() + 16, content.y(), max(0, content.width() - 16), line_height),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             layout["status"],
-        )
-        painter.setFont(layout["small"])
-        date_y = (
-            content.y() + line_height + layout["gap"] if layout["stacked_header"] else content.y()
-        )
-        date_alignment = (
-            Qt.AlignmentFlag.AlignLeft if layout["stacked_header"] else Qt.AlignmentFlag.AlignRight
-        )
-        painter.drawText(
-            QRect(content.x(), date_y, content.width(), line_height),
-            date_alignment | Qt.AlignmentFlag.AlignVCenter,
-            layout["date"],
         )
 
         product_y = content.y() + layout["header_height"] + layout["gap"]
