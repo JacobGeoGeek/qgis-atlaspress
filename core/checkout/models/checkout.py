@@ -42,6 +42,65 @@ class CheckoutTotals:
     tax: float
     total: float
 
+    @classmethod
+    def from_json(cls, data: dict) -> "CheckoutTotals":
+        return cls(
+            item_subtotal=float(data.get("itemSubtotal", 0.0)),
+            shipping=float(data.get("shipping", 0.0)),
+            tax=float(data.get("tax", 0.0)),
+            total=float(data.get("total", 0.0)),
+        )
+
+
+class UnpaidQuoteStatus(str, Enum):
+    NOT_STARTED = "NOT_STARTED"
+    OPEN = "OPEN"
+    PROCESSING = "PROCESSING"
+
+
+class CheckoutCancellation(str, Enum):
+    CANCELLED = "CANCELLED"
+    PROCESSING = "PROCESSING"
+
+
+@dataclass(frozen=True)
+class UnpaidQuote:
+    quote_id: str
+    product_name: str | None
+    quantity: int
+    destination: str | None
+    currency: str
+    total: float
+    expires_at: datetime
+    status: UnpaidQuoteStatus
+    stripe_session_id: str | None
+    totals: CheckoutTotals | None = None
+
+    @classmethod
+    def from_json(cls, data: dict) -> "UnpaidQuote":
+        status = UnpaidQuoteStatus(_required_text(data, "status"))
+        session_id = (
+            _required_text(data, "stripeSessionId") if status is UnpaidQuoteStatus.OPEN else None
+        )
+        expires_at = datetime.fromisoformat(
+            _required_datetime(data, "expiresAt").replace("Z", "+00:00")
+        )
+        if expires_at.tzinfo is None:
+            raise ValueError("Quote expiry must include a time zone.")
+
+        return cls(
+            quote_id=_required_uuid(data, "quoteId"),
+            product_name=data.get("productName"),
+            quantity=int(data["quantity"]),
+            destination=data.get("destination"),
+            currency=_required_text(data, "currency"),
+            total=float(data["totals"]["total"]),
+            expires_at=expires_at,
+            status=status,
+            stripe_session_id=session_id,
+            totals=CheckoutTotals.from_json(data["totals"]),
+        )
+
 
 @dataclass(frozen=True)
 class CheckoutResponse:
@@ -58,12 +117,7 @@ class CheckoutResponse:
             checkout_url=_required_text(data, "checkoutUrl"),
             stripe_session_id=_required_text(data, "stripeSessionId"),
             expires_at=_required_datetime(data, "expiresAt"),
-            totals=CheckoutTotals(
-                item_subtotal=float(totals_data.get("itemSubtotal", 0.0)),
-                shipping=float(totals_data.get("shipping", 0.0)),
-                tax=float(totals_data.get("tax", 0.0)),
-                total=float(totals_data.get("total", 0.0)),
-            ),
+            totals=CheckoutTotals.from_json(totals_data),
         )
 
 
