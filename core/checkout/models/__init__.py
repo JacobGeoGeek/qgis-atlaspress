@@ -7,6 +7,7 @@ from .checkout import (
     CheckoutStatusResponseResult,
     CheckoutTotals,
     UnpaidQuote,
+    UnpaidQuoteRefresh,
     UnpaidQuoteStatus,
 )
 
@@ -19,5 +20,6 @@ __all__ = [
     "CheckoutStatusResponseResult",
     "CheckoutTotals",
     "UnpaidQuote",
+    "UnpaidQuoteRefresh",
     "UnpaidQuoteStatus",
 ]

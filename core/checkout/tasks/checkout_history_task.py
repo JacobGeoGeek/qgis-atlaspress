@@ -1,18 +1,10 @@
 from collections.abc import Callable
-from dataclasses import dataclass
 
 from qgis.core import QgsFeedback, QgsTask
 
 from ...config.model.http_response import HttpResponseError
 from ..checkout_service import CheckoutRequestError
-from ..models import CheckoutCancellation, CheckoutResponse, UnpaidQuote
-
-
-@dataclass(frozen=True)
-class UnpaidQuoteRefresh:
-    quotes: list[UnpaidQuote]
-    public_order_id: str | None
-
+from ..models import CheckoutCancellation, CheckoutResponse, UnpaidQuote, UnpaidQuoteRefresh
 
 CheckoutHistoryResult = (
     CheckoutResponse | UnpaidQuoteRefresh | list[UnpaidQuote] | CheckoutCancellation
@@ -23,11 +15,11 @@ class CheckoutHistoryTask(QgsTask):
     def __init__(
         self,
         description: str,
-        action: Callable[[QgsFeedback], CheckoutHistoryResult],
+        operation: Callable[[QgsFeedback], CheckoutHistoryResult],
         callback: Callable[[CheckoutHistoryResult | None, HttpResponseError | None], None],
     ) -> None:
         super().__init__(description, QgsTask.CanCancel)
-        self._action = action
+        self._operation = operation
         self._callback = callback
         self._feedback = QgsFeedback()
         self._data: CheckoutHistoryResult | None = None
@@ -40,8 +32,9 @@ class CheckoutHistoryTask(QgsTask):
     def run(self) -> bool:
         if self.isCanceled():
             return False
+
         try:
-            self._data = self._action(self._feedback)
+            self._data = self._operation(self._feedback)
             return not self.isCanceled()
         except CheckoutRequestError as error:
             self._error = error.error

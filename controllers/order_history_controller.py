@@ -8,17 +8,17 @@ from qgis.PyQt.QtGui import QAction, QDesktopServices, QIcon, QPixmap
 from qgis.PyQt.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from qgis.PyQt.QtWidgets import QMessageBox
 
-from ..core.checkout.checkout_service import CheckoutRequestError, CheckoutService
+from ..core.checkout.checkout_service import CheckoutService
 from ..core.checkout.models import (
     CheckoutCancellation,
     CheckoutResponse,
     UnpaidQuote,
+    UnpaidQuoteRefresh,
     UnpaidQuoteStatus,
 )
 from ..core.checkout.tasks.checkout_history_task import (
     CheckoutHistoryResult,
     CheckoutHistoryTask,
-    UnpaidQuoteRefresh,
 )
 from ..core.config.model.http_response import HttpResponseError
 from ..core.order.models import OrderPage, OrderSort
@@ -187,7 +187,7 @@ class OrderHistoryController(QObject):
     def _checkout_action(
         self,
         title: str,
-        action: Callable[[QgsFeedback], CheckoutHistoryResult],
+        operation: Callable[[QgsFeedback], CheckoutHistoryResult],
         succeeded: Callable[[CheckoutHistoryResult], None],
         *,
         mutation: bool = False,
@@ -236,7 +236,7 @@ class OrderHistoryController(QObject):
             if reload_quotes and self._checkout_task is None:
                 self._load_unpaid_quotes()
 
-        task = CheckoutHistoryTask(title, action, finished)
+        task = CheckoutHistoryTask(title, operation, finished)
         self._checkout_task = task
         self._checkout_mutation = mutation
         self._task_manager.addTask(task)
@@ -352,16 +352,7 @@ class OrderHistoryController(QObject):
         detail_generation = self._detail_generation
 
         def load_status(feedback: QgsFeedback) -> UnpaidQuoteRefresh:
-            quotes = service.list_unpaid_quotes(feedback=feedback)
-            if any(quote.quote_id == quote_id for quote in quotes):
-                return UnpaidQuoteRefresh(quotes, None)
-            try:
-                status = service.get_checkout_status(quote_id, feedback=feedback)
-            except CheckoutRequestError as error:
-                if error.error.status_code in (403, 404):
-                    return UnpaidQuoteRefresh(quotes, None)
-                raise
-            return UnpaidQuoteRefresh(quotes, status.public_order_id)
+            return service.refresh_unpaid_quote(quote_id, feedback=feedback)
 
         def succeeded(result: CheckoutHistoryResult) -> None:
             if not isinstance(result, UnpaidQuoteRefresh):

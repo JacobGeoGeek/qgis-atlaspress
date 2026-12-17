@@ -35,6 +35,7 @@ package.__path__ = [str(Path(__file__).resolve().parents[1])]
 sys.modules.setdefault("atlaspress_test", package)
 importlib.import_module("atlaspress_test.resources")
 controller_module = importlib.import_module("atlaspress_test.controllers.order_history_controller")
+checkout_service_module = importlib.import_module("atlaspress_test.core.checkout.checkout_service")
 models = importlib.import_module("atlaspress_test.core.order.models")
 repository_module = importlib.import_module("atlaspress_test.core.order.order_repository")
 http_module = importlib.import_module("atlaspress_test.core.config.http_client")
@@ -372,8 +373,10 @@ class DialogTests(unittest.TestCase):
             stripe_session_id="cs_test_existing" if status == "OPEN" else None,
         )
 
-    def show_saved_quotes(self, *quotes: object) -> Mock:
-        checkout_service = Mock()
+    def show_saved_quotes(self, *quotes: object, checkout_service: Mock | None = None) -> Mock:
+        if checkout_service is None:
+            checkout_service = Mock()
+
         self.controller.set_session(self.service, checkout_service)
         self.controller.show()
         self.load_page()
@@ -510,15 +513,20 @@ class DialogTests(unittest.TestCase):
     def test_refresh_processing_quote_opens_verified_order_in_same_dialog(self) -> None:
         checkout = importlib.import_module("atlaspress_test.core.checkout.models")
         quote = self.saved_quote("PROCESSING")
-        service = self.show_saved_quotes(quote)
-        service.list_unpaid_quotes.return_value = []
         paid = models.OrderDetail.from_json(order_json(9))
-        service.get_checkout_status.return_value = checkout.CheckoutStatusResponse(
-            quote.quote_id,
-            checkout.CheckoutStatus.SUCCEEDED,
-            paid.summary.public_order_id,
-            "2026-12-16",
+        repository = Mock()
+        repository.list_unpaid_quotes.return_value = ([], None)
+        repository.get_checkout_status.return_value = checkout.CheckoutStatusResponseResult(
+            checkout.CheckoutStatusResponse(
+                quote.quote_id,
+                checkout.CheckoutStatus.SUCCEEDED,
+                paid.summary.public_order_id,
+                "2026-12-16",
+            ),
+            None,
         )
+        service = checkout_service_module.CheckoutService(repository)
+        self.show_saved_quotes(quote, checkout_service=Mock(wraps=service))
         self.service.get_order.return_value = paid
         self.service.list_orders.return_value = models.OrderPage([paid.summary], None)
         self.activate_history_row(0)
@@ -526,7 +534,7 @@ class DialogTests(unittest.TestCase):
         request = self.manager.tasks[-1]
         request.finished(request.run())
         self.assertEqual(
-            [call[0] for call in service.method_calls],
+            [call[0] for call in repository.method_calls],
             ["list_unpaid_quotes", "get_checkout_status"],
         )
 
@@ -550,10 +558,8 @@ class DialogTests(unittest.TestCase):
         )
         saved = self.saved_quote("NOT_STARTED")
         service = self.show_saved_quotes(opened)
-        service.list_unpaid_quotes.side_effect = [[], [saved]]
-        service.get_checkout_status.return_value = checkout.CheckoutStatusResponse(
-            opened.quote_id, checkout.CheckoutStatus.EXPIRED, None, opened.expires_at.isoformat()
-        )
+        service.refresh_unpaid_quote.return_value = checkout.UnpaidQuoteRefresh([], None)
+        service.list_unpaid_quotes.return_value = [saved]
         self.activate_history_row(0)
         self.dialog.refreshOrdersButton.click()
         refresh = self.manager.tasks[-1]

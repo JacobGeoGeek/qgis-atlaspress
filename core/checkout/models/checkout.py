@@ -103,6 +103,12 @@ class UnpaidQuote:
 
 
 @dataclass(frozen=True)
+class UnpaidQuoteRefresh:
+    quotes: list[UnpaidQuote]
+    public_order_id: str | None
+
+
+@dataclass(frozen=True)
 class CheckoutResponse:
     checkout_url: str
     stripe_session_id: str
