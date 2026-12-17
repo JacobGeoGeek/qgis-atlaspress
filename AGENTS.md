@@ -22,6 +22,9 @@ This repository owns the desktop client. The backend is `JacobGeoGeek/atlaspress
 - Use Python 3.12-compatible syntax and `qgis.PyQt` imports, not direct PyQt imports in handwritten code.
 - Follow `pyproject.toml` for Black/isort and `.flake8` for lint rules. Their existing line limits differ;
   preserve the configuration rather than silently changing style across the repository.
+- In new or edited handwritten Python files, use a single blank line between groups of statements
+  that serve different purposes within a function or method. For example, separate setup, validation,
+  and the main work when they form distinct steps. Keep closely related statements together.
 - Use snake_case for Python functions/variables and PascalCase for classes. Preserve required QGIS hooks
   such as `initGui` and existing external JSON field names.
 - In new or changed handwritten Python code, annotate parameters and return values of public functions

@@ -4,11 +4,13 @@ import importlib
 import sys
 import types
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic
-from unittest.mock import Mock
+from typing import Any
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from qgis.PyQt.QtCore import (
@@ -22,7 +24,7 @@ from qgis.PyQt.QtCore import (
     QTimer,
     pyqtSignal,
 )
-from qgis.PyQt.QtGui import QColor, QFont, QImage
+from qgis.PyQt.QtGui import QColor, QFont, QImage, QPixmap
 from qgis.PyQt.QtNetwork import QNetworkReply
 from qgis.PyQt.QtTest import QTest
 from qgis.PyQt.QtWidgets import QApplication, QMainWindow, QMenu, QStyleOptionViewItem
@@ -33,6 +35,7 @@ package.__path__ = [str(Path(__file__).resolve().parents[1])]
 sys.modules.setdefault("atlaspress_test", package)
 importlib.import_module("atlaspress_test.resources")
 controller_module = importlib.import_module("atlaspress_test.controllers.order_history_controller")
+checkout_service_module = importlib.import_module("atlaspress_test.core.checkout.checkout_service")
 models = importlib.import_module("atlaspress_test.core.order.models")
 repository_module = importlib.import_module("atlaspress_test.core.order.order_repository")
 http_module = importlib.import_module("atlaspress_test.core.config.http_client")
@@ -356,6 +359,250 @@ class DialogTests(unittest.TestCase):
             self.dialog.statusFilterComboBox.findData(status)
         )
 
+    def saved_quote(self, status: str = "OPEN", number: int = 9) -> Any:
+        checkout = importlib.import_module("atlaspress_test.core.checkout.models")
+        return checkout.UnpaidQuote(
+            quote_id=order_json(number)["publicOrderId"],
+            product_name="Poster",
+            quantity=1,
+            destination="Québec",
+            currency="USD",
+            total=46.40,
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+            status=checkout.UnpaidQuoteStatus(status),
+            stripe_session_id="cs_test_existing" if status == "OPEN" else None,
+        )
+
+    def show_saved_quotes(self, *quotes: object, checkout_service: Mock | None = None) -> Mock:
+        if checkout_service is None:
+            checkout_service = Mock()
+
+        self.controller.set_session(self.service, checkout_service)
+        self.controller.show()
+        self.load_page()
+        self.manager.finish(list(quotes))
+        return checkout_service
+
+    def activate_history_row(self, row: int) -> None:
+        index = self.dialog.orders_model.index(row, 0)
+        self.dialog.ordersListView.activated.emit(index)
+
+    def test_cancelling_checkout_task_allows_retry(self) -> None:
+        self.show_saved_quotes(self.saved_quote())
+        self.activate_history_row(0)
+        self.dialog.checkoutButton.click()
+        task = self.manager.tasks[-1]
+        task.cancel()
+        task.finished(False)
+
+        self.assertTrue(self.dialog.checkoutButton.isEnabled())
+        self.assertTrue(self.dialog.cancelCheckoutButton.isEnabled())
+        self.dialog.checkoutButton.click()
+        self.assertIsNot(self.manager.tasks[-1], task)
+
+    def test_resume_completion_after_back_preserves_new_detail(self) -> None:
+        checkout = importlib.import_module("atlaspress_test.core.checkout.models")
+        quote = self.saved_quote()
+        service = self.show_saved_quotes(quote)
+        service.create_checkout.return_value = checkout.CheckoutResponse(
+            "https://checkout.example.test/pay",
+            "cs_test_existing",
+            quote.expires_at.isoformat(),
+            checkout.CheckoutTotals(40, 5, 1.40, 46.40),
+        )
+        self.activate_history_row(0)
+        self.dialog.checkoutButton.click()
+        resume_task = self.manager.tasks[-1]
+        self.dialog.backButton.click()
+        self.activate_history_row(1)
+        self.manager.finish(models.OrderDetail.from_json(order_json()))
+
+        with patch.object(controller_module.QDesktopServices, "openUrl") as open_url:
+            resume_task.finished(resume_task.run())
+
+        open_url.assert_not_called()
+        self.assertIs(self.dialog.screenStackedWidget.currentWidget(), self.dialog.detailScreenPage)
+        self.assertEqual(self.dialog.orderIdLabel.toolTip(), order_json()["publicOrderId"])
+        service.list_unpaid_quotes.return_value = [quote]
+        quote_task = self.manager.tasks[-1]
+        quote_task.finished(quote_task.run())
+        service.list_unpaid_quotes.assert_called_once()
+        self.assertEqual(self.dialog.orderIdLabel.toolTip(), order_json()["publicOrderId"])
+
+    def test_checkout_response_after_filter_change_updates_quotes_without_opening_browser(
+        self,
+    ) -> None:
+        checkout = importlib.import_module("atlaspress_test.core.checkout.models")
+        quote = self.saved_quote("NOT_STARTED")
+        started = self.saved_quote()
+        service = self.show_saved_quotes(quote)
+        service.create_checkout.return_value = checkout.CheckoutResponse(
+            "https://checkout.example.test/pay",
+            started.stripe_session_id,
+            started.expires_at.isoformat(),
+            checkout.CheckoutTotals(40, 5, 1.40, 46.40),
+        )
+        service.list_unpaid_quotes.return_value = [started]
+        self.activate_history_row(0)
+        self.dialog.checkoutButton.click()
+        start_task = self.manager.tasks[-1]
+
+        self.dialog.backButton.click()
+        self.select_status(checkout.UnpaidQuoteStatus.OPEN)
+        with patch.object(controller_module.QDesktopServices, "openUrl") as open_url:
+            start_task.finished(start_task.run())
+
+        open_url.assert_not_called()
+        read = self.manager.tasks[-1]
+        read.finished(read.run())
+        self.assertIs(
+            self.dialog.statusFilterComboBox.currentData(), checkout.UnpaidQuoteStatus.OPEN
+        )
+        model = self.dialog.orders_model
+        self.assertEqual(model.index(0, 0).data(model.UnpaidQuoteRole), started)
+
+    def test_checkout_response_from_previous_account_is_ignored(self) -> None:
+        checkout = importlib.import_module("atlaspress_test.core.checkout.models")
+        quote = self.saved_quote()
+        original_service = self.show_saved_quotes(quote)
+        self.activate_history_row(0)
+        self.dialog.checkoutButton.click()
+        resume = self.manager.tasks[-1]
+        new_service = Mock()
+        self.controller.set_session(Mock(), new_service)
+        self.controller.show()
+        self.load_page((2,))
+        self.manager.finish([])
+
+        result = checkout.CheckoutResponse(
+            "https://checkout.example.test/pay",
+            quote.stripe_session_id,
+            quote.expires_at.isoformat(),
+            checkout.CheckoutTotals(40, 5, 1.40, 46.40),
+        )
+        with patch.object(controller_module.QDesktopServices, "openUrl") as open_url:
+            resume._callback(result, None)
+
+        open_url.assert_not_called()
+        original_service.list_unpaid_quotes.assert_not_called()
+        new_service.list_unpaid_quotes.assert_not_called()
+        self.assertTrue(resume.isCanceled())
+        self.assertEqual(self.dialog.orders_model.rowCount(), 1)
+
+    def test_cancel_reports_payment_processing_while_status_is_refreshed(self) -> None:
+        checkout = importlib.import_module("atlaspress_test.core.checkout.models")
+        quote = self.saved_quote()
+        service = self.show_saved_quotes(quote)
+        service.cancel_checkout.return_value = checkout.CheckoutCancellation.PROCESSING
+        self.activate_history_row(0)
+        with patch.object(
+            controller_module.QMessageBox,
+            "question",
+            return_value=controller_module.QMessageBox.StandardButton.Yes,
+        ):
+            self.dialog.cancelCheckoutButton.click()
+
+        task = self.manager.tasks[-1]
+        task.finished(task.run())
+        self.assertEqual(
+            service.cancel_checkout.call_args.args, (quote.quote_id, quote.stripe_session_id)
+        )
+        self.assertEqual(self.dialog.statusBadgeLabel.text(), "Payment processing")
+        self.assertTrue(self.dialog.cancelCheckoutButton.isHidden())
+
+    def test_refresh_processing_quote_opens_verified_order_in_same_dialog(self) -> None:
+        checkout = importlib.import_module("atlaspress_test.core.checkout.models")
+        quote = self.saved_quote("PROCESSING")
+        paid = models.OrderDetail.from_json(order_json(9))
+        repository = Mock()
+        repository.list_unpaid_quotes.return_value = ([], None)
+        repository.get_checkout_status.return_value = checkout.CheckoutStatusResponseResult(
+            checkout.CheckoutStatusResponse(
+                quote.quote_id,
+                checkout.CheckoutStatus.SUCCEEDED,
+                paid.summary.public_order_id,
+                "2026-12-16",
+            ),
+            None,
+        )
+        service = checkout_service_module.CheckoutService(repository)
+        self.show_saved_quotes(quote, checkout_service=Mock(wraps=service))
+        self.service.get_order.return_value = paid
+        self.service.list_orders.return_value = models.OrderPage([paid.summary], None)
+        self.activate_history_row(0)
+        self.dialog.refreshOrdersButton.click()
+        request = self.manager.tasks[-1]
+        request.finished(request.run())
+        self.assertEqual(
+            [call[0] for call in repository.method_calls],
+            ["list_unpaid_quotes", "get_checkout_status"],
+        )
+
+        for task in self.manager.tasks[self.manager.tasks.index(request) + 1 :]:
+            task.finished(task.run())
+
+        self.assertIs(
+            self.dialog.detailStackedWidget.currentWidget(), self.dialog.detailContentPage
+        )
+        self.assertEqual(self.dialog.statusBadgeLabel.text(), "Paid")
+        self.assertEqual(self.dialog.orderIdLabel.toolTip(), paid.summary.public_order_id)
+        self.dialog.backButton.click()
+        model = self.dialog.orders_model
+        self.assertEqual(model.rowCount(), 1)
+        self.assertEqual(model.index(0, 0).data(model.OrderRole), paid.summary)
+
+    def test_checkout_expiry_reloads_quotes_after_pending_detail_refresh(self) -> None:
+        checkout = importlib.import_module("atlaspress_test.core.checkout.models")
+        opened = replace(
+            self.saved_quote(), expires_at=datetime.now(timezone.utc) + timedelta(milliseconds=200)
+        )
+        saved = self.saved_quote("NOT_STARTED")
+        service = self.show_saved_quotes(opened)
+        service.refresh_unpaid_quote.return_value = checkout.UnpaidQuoteRefresh([], None)
+        service.list_unpaid_quotes.return_value = [saved]
+        self.activate_history_row(0)
+        self.dialog.refreshOrdersButton.click()
+        refresh = self.manager.tasks[-1]
+        self.dialog.backButton.click()
+        QTest.qWait(1200)
+        self.assertEqual(self.dialog.orders_model.rowCount(), 1)
+
+        refresh.finished(refresh.run())
+        follow_up = self.manager.tasks[-1]
+        self.assertIsNot(follow_up, refresh)
+        follow_up.finished(follow_up.run())
+        model = self.dialog.orders_model
+        self.assertEqual(model.index(0, 0).data(model.UnpaidQuoteRole), saved)
+
+    def test_paid_list_error_keeps_saved_quotes_visible_and_retryable(self) -> None:
+        quote = self.saved_quote()
+        checkout_service = Mock()
+        self.controller.set_session(self.service, checkout_service)
+        self.controller.show()
+        self.manager.finish(failure=error(500))
+        self.manager.finish([quote])
+        self.assertIs(self.dialog.listStackedWidget.currentWidget(), self.dialog.listContentPage)
+        self.assertTrue(self.dialog.pageRetryButton.isVisible())
+        self.assertEqual(self.dialog.orders_model.rowCount(), 1)
+
+        self.dialog.pageRetryButton.click()
+        self.load_page()
+        self.manager.finish([quote])
+        self.assertEqual(self.dialog.orders_model.rowCount(), 2)
+        self.assertFalse(self.dialog.pageRetryButton.isVisible())
+
+    def test_oldest_first_reverses_saved_quotes_within_their_group(self) -> None:
+        newer, older = self.saved_quote(number=9), self.saved_quote(number=10)
+        self.show_saved_quotes(newer, older)
+        model = self.dialog.orders_model
+        self.assertEqual(model.index(0, 0).data(model.UnpaidQuoteRole), newer)
+        self.dialog.sortOrderComboBox.setCurrentIndex(1)
+        self.load_page()
+        self.manager.finish([newer, older])
+        self.assertEqual(model.index(0, 0).data(model.UnpaidQuoteRole), older)
+        self.assertEqual(model.index(1, 0).data(model.UnpaidQuoteRole), newer)
+        self.assertIsNotNone(model.index(2, 0).data(model.OrderRole))
+
     def test_query_controls_use_existing_labels_and_backend_values(self):
         combo = self.dialog.statusFilterComboBox
         self.assertEqual(combo.count(), len(models.OrderStatus) + 1)
@@ -382,6 +629,57 @@ class DialogTests(unittest.TestCase):
         QTest.keyClick(self.dialog.resetFiltersButton, Qt.Key.Key_Space)
         self.assertIsNone(self.manager.tasks[-1]._status)
         self.assertIs(self.manager.tasks[-1]._sort, models.OrderSort.NEWEST)
+
+    def test_processing_filter_and_details_stay_in_my_orders(self) -> None:
+        checkout_models = importlib.import_module("atlaspress_test.core.checkout.models")
+        checkout_service = Mock()
+        self.controller.set_session(self.service, checkout_service)
+        self.controller.show()
+        self.load_page()
+        processing = checkout_models.UnpaidQuote(
+            quote_id="00000000-0000-4000-8000-000000000009",
+            product_name="Poster",
+            quantity=1,
+            destination="Québec",
+            currency="USD",
+            total=46.40,
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+            status=checkout_models.UnpaidQuoteStatus.PROCESSING,
+            stripe_session_id=None,
+        )
+        opened = checkout_models.UnpaidQuote(
+            quote_id="00000000-0000-4000-8000-000000000010",
+            product_name="Canvas",
+            quantity=1,
+            destination="Toronto",
+            currency="USD",
+            total=49.93,
+            expires_at=processing.expires_at,
+            status=checkout_models.UnpaidQuoteStatus.OPEN,
+            stripe_session_id="cs_test_existing",
+        )
+        self.manager.finish([processing, opened])
+
+        self.select_status(checkout_models.UnpaidQuoteStatus.PROCESSING)
+        self.manager.finish([processing, opened])
+
+        model = self.dialog.orders_model
+        self.assertEqual(model.rowCount(), 1)
+        self.dialog.ordersListView.activated.emit(model.index(0, 0))
+        self.assertIs(self.dialog.screenStackedWidget.currentWidget(), self.dialog.detailScreenPage)
+        self.assertEqual(self.dialog.statusBadgeLabel.text(), "Payment processing")
+        self.assertTrue(self.dialog.checkoutButton.isHidden())
+        self.assertTrue(self.dialog.cancelCheckoutButton.isHidden())
+        self.controller._open_unpaid_checkout()
+        checkout_service.create_checkout.assert_not_called()
+
+        self.dialog.backButton.click()
+        self.select_status(checkout_models.UnpaidQuoteStatus.OPEN)
+        self.manager.finish([processing, opened])
+        self.dialog.ordersListView.activated.emit(model.index(0, 0))
+        self.assertEqual(self.dialog.checkoutButton.text(), "Resume checkout")
+        self.assertTrue(self.dialog.checkoutButton.isVisible())
+        self.assertTrue(self.dialog.cancelCheckoutButton.isVisible())
 
     def test_changing_status_cancels_request_clears_cursor_and_ignores_old_results(self):
         self.load_page(tuple(range(1, 21)), "old-cursor")
@@ -945,6 +1243,127 @@ class ConfigurationTests(unittest.TestCase):
                 config.parse_backend_config(
                     {"supabase": {"baseUrl": "http://localhost", "publishableKey": token}}
                 )
+
+
+class UnpaidQuoteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        module = importlib.import_module("atlaspress_test.core.checkout.checkout_repository")
+        self.client = Mock()
+        self.repository = module.CheckoutRepository(self.client)
+
+    def test_lists_saved_quotes_and_reopens_the_observed_session(self) -> None:
+        quote_id = "00000000-0000-4000-8000-000000000001"
+        session_id = "cs_test_existing"
+        entry = {
+            "quoteId": quote_id,
+            "productName": "Poster",
+            "quantity": 1,
+            "destination": "Toronto",
+            "currency": "USD",
+            "totals": {"total": 49.93},
+            "expiresAt": "2028-01-02T15:30:00Z",
+            "status": "OPEN",
+            "stripeSessionId": session_id,
+        }
+        self.client.get.return_value.content_json.return_value = {"quotes": [entry]}
+        self.client.post.return_value.content_json.return_value = {
+            "checkoutUrl": "https://checkout.stripe.com/example",
+            "stripeSessionId": session_id,
+            "expiresAt": entry["expiresAt"],
+            "totals": {"itemSubtotal": 38.5, "shipping": 5.69, "tax": 5.74, "total": 49.93},
+        }
+
+        quotes, error = self.repository.list_unpaid_quotes()
+        self.assertIsNone(error)
+        self.assertEqual(quotes[0].expires_at.utcoffset(), timedelta(0))
+        reopened = self.repository.create_checkout(
+            quotes[0].quote_id, session_id=quotes[0].stripe_session_id
+        )
+
+        self.assertEqual(reopened.checkout.stripe_session_id, session_id)
+        self.client.post.assert_called_once_with(
+            endpoint="/functions/v1/checkout",
+            payload={"quoteId": quote_id, "stripeSessionId": session_id},
+            feedback=None,
+        )
+
+    def test_unpaid_quote_uses_the_order_list_card_and_its_own_details(self) -> None:
+        checkout_models = importlib.import_module("atlaspress_test.core.checkout.models")
+        quote = checkout_models.UnpaidQuote(
+            quote_id="00000000-0000-4000-8000-000000000009",
+            product_name="Canvas",
+            quantity=1,
+            destination="Ottawa",
+            currency="USD",
+            total=49.93,
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=20),
+            status=checkout_models.UnpaidQuoteStatus.OPEN,
+            stripe_session_id="cs_test_9",
+        )
+        dialog = controller_module.OrderHistoryDialog()
+        self.addCleanup(dialog.deleteLater)
+        paid = models.OrderSummary.from_json(order_json())
+        model = dialog.orders_model
+        model.append_orders([paid])
+        model.set_unpaid_quotes([quote])
+
+        quote_index, order_index = model.index(0, 0), model.index(1, 0)
+        option = QStyleOptionViewItem()
+        option.rect = QRect(0, 0, 650, 120)
+        delegate = dialog.ordersListView.itemDelegate()
+        self.assertEqual(
+            delegate.sizeHint(option, quote_index), delegate.sizeHint(option, order_index)
+        )
+        self.assertEqual(
+            quote_index.data(Qt.ItemDataRole.AccessibleTextRole),
+            "Awaiting payment\nCanvas · Qty 1\nUSD 49.93",
+        )
+        self.assertEqual(
+            order_index.data(Qt.ItemDataRole.AccessibleTextRole), "Paid\nPoster · Qty 1\nUSD 58.00"
+        )
+        self.assertIn("Expires", quote_index.data(Qt.ItemDataRole.ToolTipRole))
+        self.assertIn("Placed", order_index.data(Qt.ItemDataRole.ToolTipRole))
+        self.assertEqual(order_index.data(Qt.ItemDataRole.UserRole), paid.public_order_id)
+
+        unpaid_selected, paid_selected = Mock(), Mock()
+        dialog.unpaid_quote_selected.connect(unpaid_selected)
+        dialog.order_selected.connect(paid_selected)
+        dialog.ordersListView.activated.emit(quote_index)
+        dialog.ordersListView.activated.emit(order_index)
+
+        unpaid_selected.assert_called_once_with(quote)
+        paid_selected.assert_called_once_with(paid.public_order_id)
+
+        dialog.show_preview(QPixmap(16, 16))
+        self.assertFalse(dialog.previewDisclaimerLabel.isHidden())
+        dialog.show_unpaid_detail(quote, other_open=False)
+        self.assertTrue(dialog.previewDisclaimerLabel.isHidden())
+        self.assertIn("Expires", dialog.placedDateLabel.text())
+        self.assertIn("Ships to Ottawa", dialog.productDetailLabel.text())
+
+        replacement = models.OrderSummary.from_json(order_json(2))
+        model.update_orders([replacement], replace=True)
+        self.assertEqual(
+            model.index(1, 0).data(Qt.ItemDataRole.UserRole), replacement.public_order_id
+        )
+        model.set_unpaid_quotes([])
+        self.assertEqual(model.rowCount(), 1)
+        self.assertEqual(
+            model.index(0, 0).data(Qt.ItemDataRole.UserRole), replacement.public_order_id
+        )
+
+    def test_cancellation_targets_the_session_shown_in_the_details(self) -> None:
+        self.client.post.return_value.content_json.return_value = {"status": "CANCELLED"}
+
+        result, error = self.repository.cancel_checkout("quote-id", "cs_test_earlier")
+
+        self.assertIsNone(error)
+        self.assertEqual(result, "CANCELLED")
+        self.client.post.assert_called_once_with(
+            endpoint="/functions/v1/checkout/quote-id/cancel",
+            payload={"stripeSessionId": "cs_test_earlier"},
+            feedback=None,
+        )
 
 
 if __name__ == "__main__":

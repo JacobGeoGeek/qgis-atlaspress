@@ -5,10 +5,12 @@ from qgis.core import Qgis, QgsFeedback, QgsMessageLog
 from ..config.http_client import HttpClient
 from ..config.model.http_response import HttpResponse, HttpResponseError
 from .models import (
+    CheckoutCancellation,
     CheckoutResponse,
     CheckoutResponseResult,
     CheckoutStatusResponse,
     CheckoutStatusResponseResult,
+    UnpaidQuote,
 )
 
 
@@ -17,11 +19,18 @@ class CheckoutRepository:
         self._http_client: Final[HttpClient] = http_client
 
     def create_checkout(
-        self, quote_id: str, *, feedback: QgsFeedback | None = None
+        self,
+        quote_id: str,
+        *,
+        session_id: str | None = None,
+        feedback: QgsFeedback | None = None,
     ) -> CheckoutResponseResult:
+        payload = {"quoteId": quote_id}
+        if session_id is not None:
+            payload["stripeSessionId"] = session_id
         response: Final[HttpResponse] = self._http_client.post(
             endpoint="/functions/v1/checkout",
-            payload={"quoteId": quote_id},
+            payload=payload,
             feedback=feedback,
         )
 
@@ -86,6 +95,46 @@ class CheckoutRepository:
             return self._invalid_status_response(response)
 
         return CheckoutStatusResponseResult(checkout_status=checkout_status, error=None)
+
+    def list_unpaid_quotes(
+        self, *, feedback: QgsFeedback | None = None
+    ) -> tuple[list[UnpaidQuote] | None, HttpResponseError | None]:
+        response = self._http_client.get(
+            endpoint="/functions/v1/checkout/unpaid", feedback=feedback
+        )
+        if not response.is_success():
+            return None, HttpResponseError.from_response(response)
+
+        data = response.content_json()
+        try:
+            if not isinstance(data, dict) or not isinstance(data.get("quotes"), list):
+                raise ValueError("The quotes list is missing.")
+            return [UnpaidQuote.from_json(row) for row in data["quotes"]], None
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return None, HttpResponseError(
+                response.status_code() or 0, "Unpaid quotes could not be read.", []
+            )
+
+    def cancel_checkout(
+        self, quote_id: str, session_id: str, *, feedback: QgsFeedback | None = None
+    ) -> tuple[CheckoutCancellation | None, HttpResponseError | None]:
+        response = self._http_client.post(
+            endpoint=f"/functions/v1/checkout/{quote_id}/cancel",
+            payload={"stripeSessionId": session_id},
+            feedback=feedback,
+        )
+        if not response.is_success():
+            return None, HttpResponseError.from_response(response)
+
+        data = response.content_json()
+        try:
+            if not isinstance(data, dict):
+                raise ValueError("The cancellation payload is missing.")
+            return CheckoutCancellation(data.get("status")), None
+        except ValueError:
+            return None, HttpResponseError(
+                response.status_code() or 0, "Checkout cancellation could not be verified.", []
+            )
 
     def _invalid_response(self, response: HttpResponse) -> CheckoutResponseResult:
         return CheckoutResponseResult(

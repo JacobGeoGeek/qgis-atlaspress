@@ -1,15 +1,39 @@
+from collections.abc import Callable
 from datetime import datetime, timezone
 
-from qgis.core import QgsApplication, QgsTaskManager
+from qgis.core import QgsApplication, QgsFeedback, QgsTaskManager
 from qgis.gui import QgisInterface
-from qgis.PyQt.QtCore import QObject, QTimer, QUrl
-from qgis.PyQt.QtGui import QAction, QIcon, QPixmap
+from qgis.PyQt.QtCore import QObject, Qt, QTimer, QUrl
+from qgis.PyQt.QtGui import QAction, QDesktopServices, QIcon, QPixmap
 from qgis.PyQt.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from qgis.PyQt.QtWidgets import QMessageBox
 
-from ..core.order.models import OrderSort
+from ..core.checkout.checkout_service import CheckoutService
+from ..core.checkout.models import (
+    CheckoutCancellation,
+    CheckoutResponse,
+    UnpaidQuote,
+    UnpaidQuoteRefresh,
+    UnpaidQuoteStatus,
+)
+from ..core.checkout.tasks.checkout_history_task import (
+    CheckoutHistoryResult,
+    CheckoutHistoryTask,
+)
+from ..core.config.model.http_response import HttpResponseError
+from ..core.order.models import OrderPage, OrderSort
 from ..core.order.order_service import OrderService
 from ..core.order.tasks import GetOrderDetailTask, ListOrdersTask
 from ..ui.order import OrderHistoryDialog
+from ..ui.order.unpaid_quote_details import UnpaidQuoteDetails
+
+_CHECKOUT_CONFLICTS = {
+    "A checkout is already open. Resume or cancel it in My Orders.",
+    "Payment was submitted. Check the quote status in My Orders.",
+    "The checkout total changed. Cancel this checkout in My Orders.",
+    "This checkout has changed. Refresh My Orders and try again.",
+    "This checkout has closed. Refresh My Orders before continuing.",
+}
 
 
 class OrderHistoryController(QObject):
@@ -23,6 +47,13 @@ class OrderHistoryController(QObject):
         self._iface = iface
         self._menu_name = "Atlas Press"
         self._configured_service = order_service
+        self._checkout_service: CheckoutService | None = None
+        self._unpaid_details: UnpaidQuoteDetails | None = None
+        self._unpaid_quote_id: str | None = None
+        self._checkout_task: CheckoutHistoryTask | None = None
+        self._checkout_mutation = False
+        self._pending_quote_reload = False
+        self._awaiting_checkout_return = False
         self._task_manager = (
             task_manager if task_manager is not None else QgsApplication.taskManager()
         )
@@ -49,8 +80,12 @@ class OrderHistoryController(QObject):
         self.action.triggered.connect(self.show)
         self.action.setEnabled(self._configured_service is not None)
 
-    def set_session(self, order_service: OrderService | None) -> None:
+    def set_session(
+        self, order_service: OrderService | None, checkout_service: CheckoutService | None = None
+    ) -> None:
         self._configured_service = order_service
+        self._checkout_service = checkout_service
+        self._awaiting_checkout_return = False
         self.action.setEnabled(self._configured_service is not None)
         self._cancel_all()
         self._service = None
@@ -69,14 +104,20 @@ class OrderHistoryController(QObject):
         self._dialog.reset_query_controls()
         self._on_query_changed()
 
-    def _refresh_current_view(self):
+    def _refresh_current_view(self) -> None:
         if self._dialog.screenStackedWidget.currentWidget() is self._dialog.detailScreenPage:
-            if self._public_id is not None:
+            if self._unpaid_quote_id is not None:
+                self._refresh_unpaid_detail()
+            elif self._public_id is not None:
                 self._fetch_detail(refresh=self._detail is not None)
         else:
             self.refresh_orders()
 
-    def _activated(self):
+    def _activated(self) -> None:
+        if self._awaiting_checkout_return:
+            self._awaiting_checkout_return = False
+            if self._dialog.screenStackedWidget.currentWidget() is self._dialog.listScreenPage:
+                self.refresh_orders()
         if (
             self._detail_task is None
             and self._detail is not None
@@ -85,9 +126,17 @@ class OrderHistoryController(QObject):
             if self._detail.mockup.expires_at <= datetime.now(timezone.utc):
                 self._ensure_preview()
 
-    def _cancel_all(self):
+    def _cancel_all(self, *, preserve_mutation: bool = False) -> None:
         self._generation += 1
         self._cancel_detail()
+        self._pending_quote_reload = False
+        if self._checkout_task is not None and not (preserve_mutation and self._checkout_mutation):
+            task = self._checkout_task
+            self._checkout_task = None
+            self._checkout_mutation = False
+            task.cancel()
+        if self._unpaid_details is not None:
+            self._unpaid_details.clear()
 
         if self._list_task is not None:
             self._list_task.cancel()
@@ -104,20 +153,24 @@ class OrderHistoryController(QObject):
         self._cancel_image()
         self._detail = None
         self._public_id = None
+        self._unpaid_quote_id = None
         if self._dialog is not None:
             self._dialog.clear_tracking()
+            self._dialog.refreshStatusLabel.hide()
             self._dialog.refreshOrdersButton.setText("Refresh Orders")
             self._dialog.refreshOrdersButton.setEnabled(True)
 
     def _cancel_image(self):
         self._preview_timeout.stop()
-        reply, self._reply = self._reply, None
+        reply = self._reply
+        self._reply = None
 
         if reply is not None:
             reply.abort()
             reply.deleteLater()
 
     def _closed(self):
+        self._awaiting_checkout_return = False
         self._cancel_all()
         self._service = None
         self._dialog.clear_user_data()
@@ -131,56 +184,331 @@ class OrderHistoryController(QObject):
             and (detail_generation is None or detail_generation == self._detail_generation)
         )
 
-    def _load_page(self, append=False):
+    def _checkout_action(
+        self,
+        title: str,
+        operation: Callable[[QgsFeedback], CheckoutHistoryResult],
+        succeeded: Callable[[CheckoutHistoryResult], None],
+        *,
+        mutation: bool = False,
+    ) -> None:
+        details = self._unpaid_details
+        if details is None or self._checkout_task is not None:
+            return
+
+        generation = self._generation
+        detail_generation = self._detail_generation
+        quote_id = self._unpaid_quote_id
+        self._dialog.checkoutButton.setEnabled(False)
+        self._dialog.cancelCheckoutButton.setEnabled(False)
+        if quote_id is not None:
+            self._dialog.refreshOrdersButton.setEnabled(False)
+
+        def finished(result: CheckoutHistoryResult | None, error: HttpResponseError | None) -> None:
+            if self._checkout_task is not task:
+                return
+
+            self._checkout_task = None
+            self._checkout_mutation = False
+            reload_quotes = self._pending_quote_reload
+            self._pending_quote_reload = False
+            if not self._valid(self._generation):
+                return
+            self._dialog.checkoutButton.setEnabled(True)
+            self._dialog.cancelCheckoutButton.setEnabled(True)
+            if self._unpaid_quote_id is not None:
+                self._dialog.refreshOrdersButton.setEnabled(True)
+            same_view = self._valid(generation, detail_generation) and (
+                self._unpaid_quote_id == quote_id
+            )
+            if error is not None and self._auth_error(error):
+                return
+            if mutation and not same_view:
+                self._load_unpaid_quotes()
+                return
+            if error is not None:
+                if same_view and self._public_id is None:
+                    self._show_checkout_error(self._checkout_failure_message(error))
+            elif result is not None:
+                if same_view and not mutation:
+                    self._dialog.refreshStatusLabel.hide()
+                succeeded(result)
+            if reload_quotes and self._checkout_task is None:
+                self._load_unpaid_quotes()
+
+        task = CheckoutHistoryTask(title, operation, finished)
+        self._checkout_task = task
+        self._checkout_mutation = mutation
+        self._task_manager.addTask(task)
+
+    def _show_unpaid_quotes(self, quotes: list[UnpaidQuote]) -> None:
+        dialog = self._dialog
+        if dialog is None:
+            return
+
+        status = self._status_filter
+        visible = (
+            [quote for quote in quotes if quote.status is status]
+            if isinstance(status, UnpaidQuoteStatus)
+            else quotes
+        )
+        # The unpaid endpoint returns quotes in creation order, newest first.
+        if self._sort_order is OrderSort.OLDEST:
+            visible = visible[::-1]
+        dialog.orders_model.set_unpaid_quotes(visible)
+        self._show_list_results()
+        if self._unpaid_quote_id is not None:
+            quote = next((item for item in quotes if item.quote_id == self._unpaid_quote_id), None)
+            if quote is not None and self._unpaid_details is not None:
+                dialog.show_unpaid_detail(
+                    quote, self._unpaid_details.has_other_open(quote.quote_id)
+                )
+            else:
+                dialog.detailErrorMessageLabel.setText(
+                    "This quote is no longer available. Return to My Orders to check its status."
+                )
+                dialog.detailStackedWidget.setCurrentWidget(dialog.detailErrorPage)
+
+    def _show_list_results(self) -> None:
+        if self._list_task is not None:
+            return
+        dialog = self._dialog
+        if dialog.orders_model.rowCount():
+            page = dialog.listContentPage
+        elif dialog.listErrorMessageLabel.text():
+            page = dialog.listErrorPage
+        else:
+            page = dialog.listEmptyPage
+        dialog.listStackedWidget.setCurrentWidget(page)
+
+    def _show_unpaid_detail(self, quote: UnpaidQuote) -> None:
+        details = self._unpaid_details
+        if self._service is None or details is None or details.find(quote.quote_id) != quote:
+            return
+        self._cancel_detail()
+        self._dialog.orders_model.set_active(False)
+        self._unpaid_quote_id = quote.quote_id
+        self._dialog.show_unpaid_detail(quote, details.has_other_open(quote.quote_id))
+        self._dialog.refreshOrdersButton.setEnabled(self._checkout_task is None)
+        self._dialog.detailScrollArea.verticalScrollBar().setValue(0)
+
+    def _selected_unpaid_quote(self) -> UnpaidQuote | None:
+        if self._unpaid_details is None or self._unpaid_quote_id is None:
+            return None
+        return self._unpaid_details.find(self._unpaid_quote_id)
+
+    def _show_checkout_error(self, message: str) -> None:
+        if self._dialog is not None:
+            label = self._dialog.refreshStatusLabel
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setText(message)
+            label.show()
+
+    @staticmethod
+    def _checkout_failure_message(error: HttpResponseError) -> str:
+        if error.status_code == 409:
+            if isinstance(error.message, str) and error.message in _CHECKOUT_CONFLICTS:
+                return error.message
+            return "Checkout has changed. Refresh My Orders and try again."
+        return "AtlasPress could not complete the checkout request. Please try again."
+
+    def _load_unpaid_quotes(self) -> None:
+        service = self._checkout_service
+        details = self._unpaid_details
+        if (
+            service is None
+            or details is None
+            or (
+                self._status_filter is not None
+                and not isinstance(self._status_filter, UnpaidQuoteStatus)
+            )
+        ):
+            return
+        if self._checkout_task is not None:
+            self._pending_quote_reload = True
+            return
+
+        def succeeded(result: CheckoutHistoryResult) -> None:
+            if isinstance(result, list):
+                details.set_quotes(result)
+
+        def load(feedback: QgsFeedback) -> list[UnpaidQuote]:
+            return service.list_unpaid_quotes(feedback=feedback)
+
+        self._checkout_action(
+            "Load AtlasPress unpaid quotes",
+            load,
+            succeeded,
+        )
+
+    def _refresh_unpaid_detail(self) -> None:
+        service = self._checkout_service
+        quote_id = self._unpaid_quote_id
+        details = self._unpaid_details
+        if service is None or quote_id is None or details is None:
+            return
+
+        generation = self._generation
+        detail_generation = self._detail_generation
+
+        def load_status(feedback: QgsFeedback) -> UnpaidQuoteRefresh:
+            return service.refresh_unpaid_quote(quote_id, feedback=feedback)
+
+        def succeeded(result: CheckoutHistoryResult) -> None:
+            if not isinstance(result, UnpaidQuoteRefresh):
+                return
+            public_order_id = result.public_order_id
+            if public_order_id is not None and self._valid(generation, detail_generation):
+                self.open_order(public_order_id)
+            details.set_quotes(result.quotes)
+
+            if public_order_id is not None and self._status_filter is None:
+                task = self._list_task
+                self._list_task = None
+                if task is not None:
+                    task.cancel()
+                self._cursor = None
+                self._load_page(refresh_quotes=False)
+
+        self._checkout_action("Refresh AtlasPress quote status", load_status, succeeded)
+
+    def _open_unpaid_checkout(self) -> None:
+        quote = self._selected_unpaid_quote()
+        service = self._checkout_service
+        if service is None or quote is None or quote.status is UnpaidQuoteStatus.PROCESSING:
+            return
+        if quote.expires_at <= datetime.now(timezone.utc):
+            self._load_unpaid_quotes()
+            return
+        if (
+            quote.status is UnpaidQuoteStatus.NOT_STARTED
+            and self._unpaid_details is not None
+            and self._unpaid_details.has_other_open(quote.quote_id)
+        ):
+            self._show_checkout_error("Finish or cancel the open checkout before starting another.")
+            return
+
+        def succeeded(result: CheckoutHistoryResult) -> None:
+            if not isinstance(result, CheckoutResponse):
+                return
+            url = QUrl(result.checkout_url)
+            if not url.isValid() or url.scheme().lower() != "https" or not url.host():
+                self._show_checkout_error("Checkout returned an invalid secure URL.")
+                return
+            if not QDesktopServices.openUrl(url):
+                self._show_checkout_error("Could not open checkout in your browser.")
+                return
+            self._awaiting_checkout_return = True
+            self.refresh_orders()
+
+        def open_checkout(feedback: QgsFeedback) -> CheckoutResponse:
+            return service.create_checkout(
+                quote.quote_id, session_id=quote.stripe_session_id, feedback=feedback
+            )
+
+        self._checkout_action("Open AtlasPress checkout", open_checkout, succeeded, mutation=True)
+
+    def _cancel_unpaid_checkout(self) -> None:
+        quote = self._selected_unpaid_quote()
+        service = self._checkout_service
+        details = self._unpaid_details
+        generation = self._generation
+        detail_generation = self._detail_generation
+        if (
+            service is None
+            or details is None
+            or quote is None
+            or quote.status is not UnpaidQuoteStatus.OPEN
+        ):
+            return
+        session_id = quote.stripe_session_id
+        if session_id is None:
+            return
+        choice = QMessageBox.question(
+            self._dialog,
+            "Cancel checkout?",
+            "This closes the Stripe checkout. You can start checkout again while the quote is valid.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if (
+            choice != QMessageBox.StandardButton.Yes
+            or not self._valid(generation, detail_generation)
+            or self._selected_unpaid_quote() != quote
+        ):
+            return
+
+        def succeeded(result: CheckoutHistoryResult) -> None:
+            if result is CheckoutCancellation.PROCESSING:
+                details.mark_processing(quote.quote_id)
+                self._refresh_unpaid_detail()
+            elif result is CheckoutCancellation.CANCELLED:
+                self._load_unpaid_quotes()
+
+        def cancel(feedback: QgsFeedback) -> CheckoutCancellation:
+            return service.cancel_checkout(quote.quote_id, session_id, feedback=feedback)
+
+        self._checkout_action("Cancel AtlasPress checkout", cancel, succeeded, mutation=True)
+
+    def _load_page(self, append: bool = False, *, refresh_quotes: bool = True) -> None:
         dialog = self._dialog
         dialog.queryControlsWidget.show()
         dialog.set_empty_message(self._status_filter is not None)
         generation = self._generation
         dialog.orders_model.begin_fetch()
         dialog.pageRetryButton.hide()
-        if append:
+        if not append:
+            dialog.listErrorMessageLabel.clear()
+        if append or dialog.orders_model.rowCount():
             dialog.loadingMoreLabel.show()
         else:
             dialog.listStackedWidget.setCurrentWidget(dialog.listLoadingPage)
-            dialog.set_loading(list_loading=True)
+            dialog.set_list_loading(True)
         dialog.loadMoreErrorLabel.clear()
 
-        def finished(page, error):
-            if not self._valid(generation):
+        def finished(page: OrderPage | None, error: HttpResponseError | None) -> None:
+            if self._list_task is not task or not self._valid(generation):
                 return
             self._list_task = None
-            dialog._spinners[0].stop()
+            dialog.set_list_loading(False)
             dialog.loadingMoreLabel.hide()
             if error is not None:
                 if self._auth_error(error):
                     return
                 message = self._error_message(error)
-                if append:
-                    dialog.loadMoreErrorLabel.setText(message)
-                    dialog.pageRetryButton.show()
-                else:
+                dialog.loadMoreErrorLabel.setText(message)
+                dialog.pageRetryButton.show()
+                if not append:
                     dialog.listErrorMessageLabel.setText(message)
-                    dialog.listStackedWidget.setCurrentWidget(dialog.listErrorPage)
+                self._show_list_results()
                 dialog.orders_model.finish_fetch(self._cursor is not None, failed=True)
+                if not append and refresh_quotes:
+                    self._load_unpaid_quotes()
+                return
+            if page is None:
                 return
             self._cursor = page.next_cursor
-            dialog.append_orders(page.orders)
-            dialog.listStackedWidget.setCurrentWidget(
-                dialog.listContentPage if dialog.orders_model.rowCount() else dialog.listEmptyPage
-            )
+            if append:
+                dialog.append_orders(page.orders)
+            else:
+                dialog.orders_model.update_orders(page.orders, replace=True)
+            self._show_list_results()
             dialog.orders_model.set_active(
                 dialog.screenStackedWidget.currentWidget() is dialog.listScreenPage
             )
             dialog.orders_model.finish_fetch(self._cursor is not None)
+            if not append and refresh_quotes:
+                self._load_unpaid_quotes()
 
-        self._list_task = ListOrdersTask(
+        task = ListOrdersTask(
             self._service,
             self._cursor if append else None,
             finished,
             status=self._status_filter,
             sort=self._sort_order,
         )
-        self._task_manager.addTask(self._list_task)
+        self._list_task = task
+        self._task_manager.addTask(task)
 
     def _fetch_detail(self, preview_only=False, refresh=False):
         if self._detail_task is not None or self._service is None:
@@ -188,7 +516,8 @@ class OrderHistoryController(QObject):
 
         if not refresh:
             self._cancel_image()
-        generation, detail_generation = self._generation, self._detail_generation
+        generation = self._generation
+        detail_generation = self._detail_generation
         dialog = self._dialog
         dialog.refreshOrdersButton.setText("Refresh Details")
         dialog.refreshOrdersButton.setEnabled(False)
@@ -306,7 +635,8 @@ class OrderHistoryController(QObject):
         reply = self._network.get(request)
         self._reply = reply
 
-        generation, detail_generation = self._generation, self._detail_generation
+        generation = self._generation
+        detail_generation = self._detail_generation
 
         def finished():
             if self._reply is not reply or not self._valid(generation, detail_generation):
@@ -372,7 +702,7 @@ class OrderHistoryController(QObject):
         self.action.deleteLater()
         self.deleteLater()
 
-    def show(self):
+    def show(self) -> None:
         if self._dialog is None:
             dialog = OrderHistoryDialog(self._iface.mainWindow())
             self._dialog = dialog
@@ -381,14 +711,23 @@ class OrderHistoryController(QObject):
             dialog.sortOrderComboBox.currentIndexChanged.connect(self._on_query_changed)
             dialog.resetFiltersButton.clicked.connect(self._reset_filters)
             dialog.orders_model.fetch_requested.connect(self.load_more)
-            dialog.pageRetryButton.clicked.connect(self.load_more)
-            dialog.listRetryButton.clicked.connect(self.refresh_orders)
+            dialog.pageRetryButton.clicked.connect(self._retry_paid_page)
+            dialog.listRetryButton.clicked.connect(self._retry_paid_page)
             dialog.detailRetryButton.clicked.connect(self.retry_detail)
             dialog.backButton.clicked.connect(self.back_to_orders)
             dialog.order_selected.connect(self.open_order)
             dialog.mockupRefreshButton.clicked.connect(self.refresh_preview)
             dialog.activated.connect(self._activated)
             dialog.finished.connect(self._closed)
+        if self._checkout_service is not None and self._unpaid_details is None:
+            self._unpaid_details = UnpaidQuoteDetails(self._dialog)
+            self._dialog.enable_unpaid_status_filters()
+            self._dialog.unpaid_quote_selected.connect(self._show_unpaid_detail)
+            self._dialog.checkoutButton.clicked.connect(self._open_unpaid_checkout)
+            self._dialog.cancelCheckoutButton.clicked.connect(self._cancel_unpaid_checkout)
+            self._unpaid_details.quotes_changed.connect(self._show_unpaid_quotes)
+            self._unpaid_details.refresh_requested.connect(self._load_unpaid_quotes)
+
         if self._dialog.isVisible():
             self._dialog.raise_()
             self._dialog.activateWindow()
@@ -400,8 +739,8 @@ class OrderHistoryController(QObject):
         self._dialog.show()
         self.refresh_orders()
 
-    def refresh_orders(self):
-        self._cancel_all()
+    def refresh_orders(self) -> None:
+        self._cancel_all(preserve_mutation=True)
         self._service = None
 
         if self._dialog is None:
@@ -411,13 +750,23 @@ class OrderHistoryController(QObject):
 
         if self._configured_service is not None and self._dialog.isVisible():
             self._service = self._configured_service
-            self._load_page()
+            if isinstance(self._status_filter, UnpaidQuoteStatus):
+                self._dialog.queryControlsWidget.show()
+                self._dialog.set_empty_message(True)
+                self._dialog.listStackedWidget.setCurrentWidget(self._dialog.listEmptyPage)
+                self._load_unpaid_quotes()
+            else:
+                self._load_page()
 
-    def load_more(self):
+    def load_more(self) -> None:
         if self._service is not None and self._cursor is not None and self._list_task is None:
             self._load_page(append=True)
 
-    def open_order(self, public_order_id):
+    def _retry_paid_page(self) -> None:
+        if self._service is not None and self._list_task is None:
+            self._load_page(append=self._cursor is not None)
+
+    def open_order(self, public_order_id: str) -> None:
         if self._service is None:
             return
 
@@ -429,17 +778,18 @@ class OrderHistoryController(QObject):
         self._dialog.clear_preview()
         self._fetch_detail()
 
-    def retry_detail(self):
-        if self._public_id is not None and self._detail_task is None:
+    def retry_detail(self) -> None:
+        if self._unpaid_quote_id is not None:
+            self._refresh_unpaid_detail()
+        elif self._public_id is not None and self._detail_task is None:
             self._fetch_detail()
 
-    def back_to_orders(self):
+    def back_to_orders(self) -> None:
         self._cancel_detail()
         self._dialog.clear_preview()
         self._dialog.set_loading()
         self._dialog.screenStackedWidget.setCurrentWidget(self._dialog.listScreenPage)
-        if self._dialog.orders_model.rowCount() == 0:
-            self._dialog.listStackedWidget.setCurrentWidget(self._dialog.listEmptyPage)
+        self._show_list_results()
         self._dialog.orders_model.set_active(True)
 
     def refresh_preview(self):
